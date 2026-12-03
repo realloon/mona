@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_INSTRUCTIONS } from "../src/agent/prompt.ts";
 import { runAgentTurn } from "../src/agent/runner.ts";
 import { DeepSeekClient } from "../src/deepseek/client.ts";
 import type { QQGatewayLogger } from "../src/qq/gateway.ts";
@@ -37,13 +38,19 @@ describe("runAgentTurn tool loop", () => {
     const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u1");
     const tools = createDefaultTools();
 
-    const capturedRequests: Array<{ model: string; input: unknown[]; tools?: unknown[] }> = [];
+    const capturedRequests: Array<{
+      model: string;
+      instructions?: string;
+      input: unknown[];
+      tools?: unknown[];
+    }> = [];
     let callCount = 0;
 
     const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
       callCount += 1;
       const body = JSON.parse(String(init?.body)) as {
         model: string;
+        instructions?: string;
         input: unknown[];
         tools?: unknown[];
       };
@@ -140,8 +147,11 @@ describe("runAgentTurn tool loop", () => {
     // File was actually created inside monaHome
     expect(await readFile(join(monaHome, "memo.txt"), "utf8")).toBe("hello from tool\n");
 
-    // Tools advertised identically on every round
+    // Tools and instructions advertised identically on every round
     expect(capturedRequests.length).toBe(3);
+    expect(capturedRequests[0]!.instructions).toBe(DEFAULT_INSTRUCTIONS);
+    expect(capturedRequests[1]!.instructions).toBe(DEFAULT_INSTRUCTIONS);
+    expect(capturedRequests[2]!.instructions).toBe(DEFAULT_INSTRUCTIONS);
     expect(JSON.stringify(capturedRequests[0]!.tools)).toBe(JSON.stringify(tools));
     expect(JSON.stringify(capturedRequests[1]!.tools)).toBe(JSON.stringify(tools));
     expect(JSON.stringify(capturedRequests[2]!.tools)).toBe(JSON.stringify(tools));
@@ -169,5 +179,82 @@ describe("runAgentTurn tool loop", () => {
     const persisted = await sessionStore.loadInputItems(sessionId);
     expect(persisted.length).toBe(6);
     expect(JSON.stringify(persisted.slice(0, req3.length))).toBe(JSON.stringify(req3));
+  });
+
+  test("freezes instructions within a tool loop and picks up MEMORY.md edits on the next turn", async () => {
+    const monaHome = await makeTempHome();
+    await writeFile(join(monaHome, "MONA.md"), "Persona v1", "utf8");
+    await writeFile(join(monaHome, "MEMORY.md"), "Memory v1", "utf8");
+
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u2");
+    const seenInstructions: Array<string | undefined> = [];
+    let callCount = 0;
+
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(String(init?.body)) as { instructions?: string };
+      seenInstructions.push(body.instructions);
+
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_edit",
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_edit_memory",
+                name: "write",
+                arguments: JSON.stringify({ path: "MEMORY.md", content: "Memory v2" }),
+              },
+            ],
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: `resp_${callCount}`,
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "done" }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+
+    // Turn 1: round 1 updates MEMORY.md to "Memory v2", round 2 still uses "Memory v1" (prefix cache intact!)
+    await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "remember this",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    // Turn 2: picks up "Memory v2" immediately without restarting while keeping MONA.md intact
+    await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "next question",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(seenInstructions.length).toBe(3);
+    expect(seenInstructions[0]).toContain("Persona v1");
+    expect(seenInstructions[0]).toContain("Memory v1");
+    expect(seenInstructions[1]).toBe(seenInstructions[0]);
+    expect(seenInstructions[2]).toContain("Persona v1");
+    expect(seenInstructions[2]).toContain("Memory v2");
   });
 });

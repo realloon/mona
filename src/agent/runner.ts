@@ -13,6 +13,7 @@ import type { QQGatewayLogger } from "../qq/gateway.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { SessionRecord } from "../session/types.ts";
 import { executeToolCall, type ToolCall, type ToolDefinition } from "../tools/index.ts";
+import { buildInstructions } from "./prompt.ts";
 
 export interface RunAgentTurnOptions {
   deepseek: DeepSeekClient;
@@ -21,6 +22,7 @@ export interface RunAgentTurnOptions {
   userText: string;
   qqMsgId?: string;
   workspace: string;
+  instructions?: string;
   tools?: readonly ToolDefinition[];
   executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
   maxRounds?: number;
@@ -44,12 +46,14 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     userText,
     qqMsgId,
     workspace,
+    instructions,
     tools,
     executeTool = (call, dir) => executeToolCall(call, dir),
     maxRounds = DEFAULT_MAX_ROUNDS,
     logger,
   } = options;
 
+  const resolvedInstructions = instructions ?? (await buildInstructions(workspace));
   const history = await sessionStore.loadInputItems(sessionId);
   const userItem: ResponseInputMessage = {
     type: "message",
@@ -65,6 +69,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     const startedAt = Date.now();
     const response = await deepseek.createResponse({
       input,
+      instructions: resolvedInstructions,
       ...(tools !== undefined ? { tools } : {}),
     });
 
