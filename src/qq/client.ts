@@ -6,10 +6,11 @@ import type {
 } from "./types.ts";
 
 export interface QQApiClientOptions {
-  apiBaseUrl?: string;
   tokenManager: QQTokenManager;
   fetchFn?: typeof fetch;
 }
+
+const QQ_API_BASE_URL = "https://api.bot.qq.com";
 
 interface RawApiError {
   code?: number;
@@ -40,12 +41,10 @@ export class QQApiError extends Error {
 }
 
 export class QQApiClient {
-  private readonly apiBaseUrl: string;
   private readonly tokenManager: QQTokenManager;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: QQApiClientOptions) {
-    this.apiBaseUrl = (options.apiBaseUrl ?? "https://api.bot.qq.com").replace(/\/+$/, "");
     this.tokenManager = options.tokenManager;
     this.fetchFn = options.fetchFn ?? fetch;
   }
@@ -80,7 +79,7 @@ export class QQApiClient {
     retried = false,
   ): Promise<T> {
     const token = await this.tokenManager.getAccessToken();
-    const url = `${this.apiBaseUrl}${path}`;
+    const url = `${QQ_API_BASE_URL}${path}`;
 
     const headers: Record<string, string> = {
       Authorization: `QQBot ${token}`,

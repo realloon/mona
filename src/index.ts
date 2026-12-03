@@ -1,5 +1,6 @@
-import { registerC2CPongHandler } from "./bot.ts";
+import { registerC2CChatHandler } from "./bot.ts";
 import { loadConfig } from "./config.ts";
+import { DeepSeekClient } from "./deepseek/client.ts";
 import { createLogger } from "./logger.ts";
 import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
@@ -13,12 +14,13 @@ async function main(): Promise<void> {
   const tokenManager = new QQTokenManager({
     appId: config.qq.appId,
     appSecret: config.qq.appSecret,
-    tokenUrl: config.qq.tokenUrl,
   });
 
-  const apiClient = new QQApiClient({
-    apiBaseUrl: config.qq.apiBaseUrl,
-    tokenManager,
+  const apiClient = new QQApiClient({ tokenManager });
+
+  const deepseek = new DeepSeekClient({
+    apiKey: config.deepseek.apiKey,
+    defaultModel: config.deepseek.model,
   });
 
   const gateway = new QQGateway({
@@ -28,7 +30,7 @@ async function main(): Promise<void> {
     logger,
   });
 
-  registerC2CPongHandler({ gateway, apiClient, logger });
+  registerC2CChatHandler({ gateway, apiClient, deepseek, logger });
 
   const shutdown = (signal: string) => {
     logger.info(`[main] Received ${signal}, shutting down...`);
@@ -38,7 +40,7 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
-  logger.info("[main] Starting Mona QQ Bot (C2C pong mode)...");
+  logger.info(`[main] Starting Mona QQ Bot (model=${config.deepseek.model})...`);
   await gateway.start();
 }
 

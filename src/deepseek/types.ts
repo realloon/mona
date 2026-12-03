@@ -1,0 +1,91 @@
+export type ResponseInputContentPart =
+  | { type: "input_text"; text: string }
+  | { type: "input_image"; image_url?: string; file_id?: string }
+  | { type: "input_file"; file_id: string };
+
+export interface ResponseInputMessage {
+  type?: "message";
+  role: "user" | "assistant" | "system" | "developer";
+  content: string | ResponseInputContentPart[];
+}
+
+export type ResponseInputItem = ResponseInputMessage | Record<string, unknown>;
+
+export interface CreateResponseRequest {
+  model: string;
+  input: string | ResponseInputItem[];
+  instructions?: string;
+  temperature?: number;
+  top_p?: number;
+  max_output_tokens?: number;
+  stream?: boolean;
+  reasoning?: {
+    effort?: "none" | "low" | "medium" | "high";
+  };
+  tools?: Array<Record<string, unknown>>;
+}
+
+export interface OutputTextPart {
+  type: "output_text";
+  text: string;
+  annotations?: unknown[];
+}
+
+export interface RefusalPart {
+  type: "refusal";
+  refusal: string;
+}
+
+export type ResponseOutputContentPart =
+  | OutputTextPart
+  | RefusalPart
+  | { type: string; [key: string]: unknown };
+
+export interface ResponseOutputMessage {
+  id?: string;
+  type: "message";
+  role: "assistant";
+  status?: string;
+  content: ResponseOutputContentPart[];
+}
+
+export interface ResponseReasoningItem {
+  id?: string;
+  type: "reasoning";
+  content?: Array<{ type: string; text?: string }>;
+  summary?: Array<{ type: string; text?: string }>;
+}
+
+export type ResponseOutputItem =
+  | ResponseOutputMessage
+  | ResponseReasoningItem
+  | { type: string; [key: string]: unknown };
+
+export interface ResponseUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  input_tokens_details?: {
+    cached_tokens?: number;
+  };
+  output_tokens_details?: {
+    reasoning_tokens?: number;
+  };
+}
+
+export interface ResponseError {
+  code?: string | null;
+  message: string;
+}
+
+export interface ResponseObject {
+  id: string;
+  object?: string;
+  created_at?: number;
+  status: string;
+  model?: string;
+  output?: ResponseOutputItem[];
+  output_text?: string;
+  usage?: ResponseUsage;
+  error?: ResponseError | null;
+}

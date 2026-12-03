@@ -2,8 +2,10 @@ export interface AppConfig {
   qq: {
     appId: string;
     appSecret: string;
-    apiBaseUrl: string;
-    tokenUrl: string;
+  };
+  deepseek: {
+    apiKey: string;
+    model: string;
   };
   logLevel: "debug" | "info" | "warn" | "error";
 }
@@ -30,8 +32,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     qq: {
       appId: requireEnv(env, "QQ_APP_ID"),
       appSecret: requireEnv(env, "QQ_APP_SECRET"),
-      apiBaseUrl: (env.QQ_API_BASE_URL ?? "https://api.bot.qq.com").replace(/\/+$/, ""),
-      tokenUrl: env.QQ_TOKEN_URL ?? "https://api.bot.qq.com/app/getAppAccessToken",
+    },
+    deepseek: {
+      apiKey: requireEnv(env, "DEEPSEEK_API_KEY"),
+      model: env.DEEPSEEK_MODEL?.trim() || "deepseek-flash",
     },
     logLevel,
   };

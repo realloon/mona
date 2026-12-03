@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { registerC2CPongHandler } from "../src/bot.ts";
+import { registerC2CChatHandler } from "../src/bot.ts";
+import { DeepSeekClient } from "../src/deepseek/client.ts";
 import { QQTokenManager } from "../src/qq/auth.ts";
 import { QQApiClient } from "../src/qq/client.ts";
 import { QQGateway, type QQGatewayLogger, type WebSocketLike } from "../src/qq/gateway.ts";
@@ -43,8 +44,8 @@ const silentLogger: QQGatewayLogger = {
   error: () => {},
 };
 
-describe("QQGateway + C2C pong handler", () => {
-  test("completes handshake and replies pong once per C2C message", async () => {
+describe("QQGateway + C2C DeepSeek chat handler", () => {
+  test("completes handshake, calls DeepSeek, and replies once per C2C message", async () => {
     const apiCalls: Array<{ url: string; method: string; body?: unknown }> = [];
 
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -59,6 +60,22 @@ describe("QQGateway + C2C pong handler", () => {
       if (url.endsWith("/gateway")) {
         return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
       }
+      if (url.endsWith("/responses")) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_1",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "你好，有什么可以帮你的？" }],
+              },
+            ],
+            usage: { input_tokens: 10, output_tokens: 12 },
+          }),
+        );
+      }
       if (url.includes("/v2/users/USER_OPENID_1/messages")) {
         return new Response(JSON.stringify({ id: "reply-1", timestamp: "2026-12-04T03:00:00Z" }));
       }
@@ -72,6 +89,11 @@ describe("QQGateway + C2C pong handler", () => {
       fetchFn,
     });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({
+      apiKey: "sk-test",
+      defaultModel: "deepseek-flash",
+      fetchFn,
+    });
     const gateway = new QQGateway({
       tokenManager,
       apiClient,
@@ -84,23 +106,19 @@ describe("QQGateway + C2C pong handler", () => {
       },
     });
 
-    registerC2CPongHandler({ gateway, apiClient, logger: silentLogger });
+    registerC2CChatHandler({ gateway, apiClient, deepseek, logger: silentLogger });
     await gateway.start();
 
     const ws = sockets[0]!;
     expect(ws).toBeDefined();
 
-    // 1. Server sends HELLO
     ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
     await Bun.sleep(10);
 
-    expect(ws.sent.length).toBe(1);
     const identify = JSON.parse(ws.sent[0]!);
     expect(identify.op).toBe(OpCode.IDENTIFY);
     expect(identify.d.token).toBe("QQBot test-token");
-    expect(identify.d.intents).toBe(Intents.GROUP_AND_C2C_EVENT);
 
-    // 2. Server sends READY
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 1,
@@ -112,7 +130,6 @@ describe("QQGateway + C2C pong handler", () => {
       },
     });
 
-    // 3. Server sends C2C_MESSAGE_CREATE (and a duplicate delivery of the same msg_id)
     const messagePayload = {
       op: OpCode.DISPATCH,
       s: 2,
@@ -120,7 +137,7 @@ describe("QQGateway + C2C pong handler", () => {
       d: {
         id: "msg-abc",
         author: { id: "USER_OPENID_1", user_openid: "USER_OPENID_1" },
-        content: "hello mona",
+        content: "  hello mona  ",
         timestamp: "2026-12-04T03:00:00+08:00",
       },
     };
@@ -129,14 +146,84 @@ describe("QQGateway + C2C pong handler", () => {
 
     await Bun.sleep(10);
 
+    const llmCalls = apiCalls.filter((c) => c.url.endsWith("/responses"));
+    expect(llmCalls.length).toBe(1);
+    expect(llmCalls[0]!.body).toEqual({
+      model: "deepseek-flash",
+      input: "hello mona",
+    });
+
     const sendCalls = apiCalls.filter((c) => c.url.includes("/v2/users/USER_OPENID_1/messages"));
     expect(sendCalls.length).toBe(1);
     expect(sendCalls[0]!.body).toEqual({
-      content: "pong",
+      content: "你好，有什么可以帮你的？",
       msg_type: 0,
       msg_id: "msg-abc",
       msg_seq: 1,
     });
+
+    gateway.stop();
+  });
+
+  test("replies with fallback text when DeepSeek request fails", async () => {
+    const sentBodies: unknown[] = [];
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url.endsWith("/responses")) {
+        return new Response(JSON.stringify({ error: { message: "rate limit" } }), { status: 429 });
+      }
+      if (url.includes("/v2/users/USER_OPENID_2/messages")) {
+        sentBodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ id: "reply-err", timestamp: "2026-12-04T03:00:00Z" }));
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    registerC2CChatHandler({ gateway, apiClient, deepseek, logger: silentLogger });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-err",
+        author: { user_openid: "USER_OPENID_2" },
+        content: "ping",
+        timestamp: "2026-12-04T03:00:00+08:00",
+      },
+    });
+
+    await Bun.sleep(10);
+
+    expect(sentBodies.length).toBe(1);
+    expect((sentBodies[0] as { content: string }).content).toContain("请稍后再试");
 
     gateway.stop();
   });

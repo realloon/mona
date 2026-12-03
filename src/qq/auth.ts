@@ -1,7 +1,6 @@
 export interface TokenManagerOptions {
   appId: string;
   appSecret: string;
-  tokenUrl?: string;
   refreshBufferMs?: number;
   fetchFn?: typeof fetch;
   now?: () => number;
@@ -14,7 +13,7 @@ interface RawTokenResponse {
   message?: string;
 }
 
-const DEFAULT_TOKEN_URL = "https://api.bot.qq.com/app/getAppAccessToken";
+const QQ_TOKEN_URL = "https://api.bot.qq.com/app/getAppAccessToken";
 const DEFAULT_REFRESH_BUFFER_MS = 60_000;
 
 export class QQAuthError extends Error {
@@ -30,7 +29,6 @@ export class QQAuthError extends Error {
 export class QQTokenManager {
   private readonly appId: string;
   private readonly appSecret: string;
-  private readonly tokenUrl: string;
   private readonly refreshBufferMs: number;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
@@ -42,7 +40,6 @@ export class QQTokenManager {
   constructor(options: TokenManagerOptions) {
     this.appId = options.appId;
     this.appSecret = options.appSecret;
-    this.tokenUrl = options.tokenUrl ?? DEFAULT_TOKEN_URL;
     this.refreshBufferMs = options.refreshBufferMs ?? DEFAULT_REFRESH_BUFFER_MS;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? (() => Date.now());
@@ -68,7 +65,7 @@ export class QQTokenManager {
   }
 
   private async fetchToken(): Promise<string> {
-    const response = await this.fetchFn(this.tokenUrl, {
+    const response = await this.fetchFn(QQ_TOKEN_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
