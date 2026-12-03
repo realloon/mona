@@ -69,9 +69,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     if (!userText) {
       await apiClient.sendC2CMessage(openid, {
         content: EMPTY_INPUT_REPLY,
-        msg_type: 0,
         msg_id: event.id,
-        msg_seq: 1,
       });
       return;
     }
@@ -81,9 +79,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       logger.info(`[bot] Reset session for ${chatKey} -> ${newSessionId}`);
       await apiClient.sendC2CMessage(openid, {
         content: `上下文已重置，新会话：${newSessionId}`,
-        msg_type: 0,
         msg_id: event.id,
-        msg_seq: 1,
       });
       return;
     }
@@ -113,9 +109,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
 
     const sent = await apiClient.sendC2CMessage(openid, {
       content: replyContent,
-      msg_type: 0,
       msg_id: event.id,
-      msg_seq: 1,
     });
 
     logger.info(`[bot] Replied to ${openid} (replyId=${sent.id}, chars=${replyContent.length})`);

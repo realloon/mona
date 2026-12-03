@@ -1,6 +1,7 @@
 import type { QQTokenManager } from "./auth.ts";
 import type {
   GatewayUrlResponse,
+  SendC2CMarkdownPayload,
   SendC2CMessageRequest,
   SendC2CMessageResponse,
 } from "./types.ts";
@@ -61,14 +62,18 @@ export class QQApiClient {
     openid: string,
     params: SendC2CMessageRequest,
   ): Promise<SendC2CMessageResponse> {
+    const payload: SendC2CMarkdownPayload = {
+      msg_type: 2,
+      markdown: { content: params.content },
+      msg_seq: params.msg_seq ?? 1,
+      ...(params.msg_id !== undefined ? { msg_id: params.msg_id } : {}),
+      ...(params.event_id !== undefined ? { event_id: params.event_id } : {}),
+    };
+
     return this.request<SendC2CMessageResponse>(
       "POST",
       `/v2/users/${encodeURIComponent(openid)}/messages`,
-      {
-        msg_type: 0,
-        msg_seq: 1,
-        ...params,
-      },
+      payload,
     );
   }
 

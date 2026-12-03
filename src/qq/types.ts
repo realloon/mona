@@ -75,9 +75,18 @@ export interface GatewayEventMap {
 
 export interface SendC2CMessageRequest {
   content: string;
-  msg_type?: number;
   msg_id?: string;
   msg_seq?: number;
+  event_id?: string;
+}
+
+export interface SendC2CMarkdownPayload {
+  msg_type: 2;
+  markdown: {
+    content: string;
+  };
+  msg_id?: string;
+  msg_seq: number;
   event_id?: string;
 }
 

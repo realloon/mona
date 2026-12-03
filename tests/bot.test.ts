@@ -66,7 +66,13 @@ afterEach(async () => {
 describe("QQGateway + C2C DeepSeek chat handler", () => {
   test("preserves byte-identical multi-turn prefix and resets context on /new", async () => {
     const llmRequestBodies: Array<{ model: string; input: unknown[] }> = [];
-    const qqReplies: Array<{ content: string; msg_id: string }> = [];
+    const qqReplies: Array<{
+      msg_type: number;
+      markdown: { content: string };
+      msg_id: string;
+      msg_seq: number;
+      content?: unknown;
+    }> = [];
     let turn = 0;
 
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -106,7 +112,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
         );
       }
       if (url.includes("/v2/users/USER_OPENID_1/messages")) {
-        const body = JSON.parse(String(init?.body)) as { content: string; msg_id: string };
+        const body = JSON.parse(String(init?.body)) as (typeof qqReplies)[number];
         qqReplies.push(body);
         return new Response(
           JSON.stringify({ id: `qq-reply-${qqReplies.length}`, timestamp: "2026-12-04T03:00:00Z" }),
@@ -231,7 +237,13 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     ]);
 
-    expect(qqReplies.map((r) => r.content)).toEqual([
+    for (const reply of qqReplies) {
+      expect(reply.msg_type).toBe(2);
+      expect(reply.content).toBeUndefined();
+      expect(reply.msg_seq).toBe(1);
+    }
+
+    expect(qqReplies.map((r) => r.markdown.content)).toEqual([
       "reply-1",
       "reply-2",
       expect.stringContaining("上下文已重置"),
@@ -300,7 +312,12 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     await Bun.sleep(20);
 
     expect(sentBodies.length).toBe(1);
-    expect((sentBodies[0] as { content: string }).content).toContain("请稍后再试");
+    expect(
+      (sentBodies[0] as { msg_type: number; markdown: { content: string } }).msg_type,
+    ).toBe(2);
+    expect(
+      (sentBodies[0] as { msg_type: number; markdown: { content: string } }).markdown.content,
+    ).toContain("请稍后再试");
 
     const sessionId = await sessionStore.getOrCreateActiveSession("c2c:USER_OPENID_2");
     expect(await sessionStore.loadInputItems(sessionId)).toEqual([]);
