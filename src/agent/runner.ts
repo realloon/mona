@@ -19,6 +19,7 @@ import {
   type ToolDefinition,
 } from "../tools/index.ts";
 import { buildInstructions } from "./prompt.ts";
+import { listSkills } from "./skills.ts";
 
 export interface RunAgentTurnOptions {
   deepseek: DeepSeekClient;
@@ -55,12 +56,15 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     instructions,
     tools,
     speak,
-    executeTool = (call, dir) => executeToolCall(call, dir, { speak }),
+    executeTool,
     maxRounds = DEFAULT_MAX_ROUNDS,
     logger,
   } = options;
 
-  const resolvedInstructions = instructions ?? (await buildInstructions(workspace));
+  const skills = await listSkills(workspace);
+  const runTool = executeTool ?? ((call, dir) => executeToolCall(call, dir, { speak, skills }));
+  const resolvedInstructions =
+    instructions ?? (await buildInstructions(workspace, { skills }));
   const history = await sessionStore.loadInputItems(sessionId);
   const userItem: ResponseInputMessage = {
     type: "message",
@@ -148,7 +152,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
       logger.info(`[agent] Tool call: ${call.name} ${call.arguments}`);
     }
 
-    const outputs = await Promise.all(calls.map((call) => executeTool(call, workspace)));
+    const outputs = await Promise.all(calls.map((call) => runTool(call, workspace)));
     const toolTs = new Date().toISOString();
     const toolOutputItems: ResponseFunctionCallOutputItem[] = calls.map((call, index) => ({
       type: "function_call_output",

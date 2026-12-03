@@ -1,5 +1,7 @@
+import type { Skill } from "../agent/skills.ts";
 import { executeFileTool, fileToolDefinitions } from "./file.ts";
 import { executeRunTool, RUN_TOOL_NAME, runToolDefinition } from "./run.ts";
+import { executeSkillTool, SKILL_TOOL_NAME, skillToolDefinition } from "./skill.ts";
 import {
   executeSpeakTool,
   SPEAK_TOOL_NAME,
@@ -19,6 +21,7 @@ export type {
 export interface ExecuteToolOptions {
   signal?: AbortSignal;
   speak?: SpeakToolContext;
+  skills?: readonly Skill[];
 }
 
 export function createDefaultTools(): ToolDefinition[] {
@@ -26,6 +29,7 @@ export function createDefaultTools(): ToolDefinition[] {
     { type: "deepseek_web_search" },
     { type: "deepseek_read_url" },
     runToolDefinition,
+    skillToolDefinition,
     ...fileToolDefinitions,
     speakToolDefinition,
   ];
@@ -39,6 +43,9 @@ export async function executeToolCall(
   try {
     if (call.name === RUN_TOOL_NAME) {
       return await executeRunTool(call, workspace, { signal: options?.signal });
+    }
+    if (call.name === SKILL_TOOL_NAME) {
+      return executeSkillTool(call, options?.skills ?? []);
     }
     if (call.name === SPEAK_TOOL_NAME) {
       return await executeSpeakTool(call, options?.speak, options?.signal);

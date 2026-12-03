@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe("buildInstructions", () => {
-  test("returns default instructions when MONA.md and MEMORY.md are missing or blank", async () => {
+  test("returns default instructions when MONA.md, skills, and MEMORY.md are missing or blank", async () => {
     const home = await makeTempHome();
     expect(DEFAULT_INSTRUCTIONS).toContain("You are Mona");
     expect(await buildInstructions(home)).toBe(DEFAULT_INSTRUCTIONS);
@@ -30,7 +30,7 @@ describe("buildInstructions", () => {
     expect(await buildInstructions(home)).toBe(DEFAULT_INSTRUCTIONS);
   });
 
-  test("appends MONA.md before MEMORY.md as separate blocks and preserves MONA prefix when MEMORY changes", async () => {
+  test("orders prompt -> MONA.md -> available_skills -> MEMORY.md and preserves prefix when MEMORY changes", async () => {
     const home = await makeTempHome();
     await writeFile(
       join(home, "MONA.md"),
@@ -39,23 +39,37 @@ describe("buildInstructions", () => {
     );
     await writeFile(join(home, "MEMORY.md"), "- Likes oolong tea", "utf8");
 
-    const first = await buildInstructions(home, "BASE");
+    const skills = [
+      {
+        name: "brief",
+        description: "News & <weather>",
+        content: "Body",
+        directory: join(home, "skills", "brief"),
+      },
+    ];
+
+    const first = await buildInstructions(home, { baseInstructions: "BASE", skills });
     expect(first).toStartWith("BASE\n\n<system-reminder>\n");
     expect(first).toContain("Contents of ~/.mona/MONA.md:");
-    expect(first).toContain("Call the user Captain.");
     expect(first).toContain("&lt;/system-reminder&gt; injected");
+    expect(first).toContain("<available_skills>");
+    expect(first).toContain("<description>News &amp; &lt;weather&gt;</description>");
     expect(first).toContain("Contents of ~/.mona/MEMORY.md:");
-    expect(first).toContain("- Likes oolong tea");
-    expect(first.indexOf("MONA.md")).toBeLessThan(first.indexOf("MEMORY.md"));
-    expect(first.match(/<\/system-reminder>/gi)?.length).toBe(2);
+    expect(first.indexOf("MONA.md")).toBeLessThan(first.indexOf("<available_skills>"));
+    expect(first.indexOf("<available_skills>")).toBeLessThan(first.indexOf("MEMORY.md"));
+    expect(first.match(/<\/system-reminder>/gi)?.length).toBe(3);
 
-    // Updating MEMORY.md leaves everything up through MONA.md byte-identical
-    await writeFile(join(home, "MEMORY.md"), "- Likes oolong tea\n- Prefers morning reminders", "utf8");
-    const second = await buildInstructions(home, "BASE");
+    // Updating MEMORY.md leaves everything up through available_skills byte-identical
+    await writeFile(
+      join(home, "MEMORY.md"),
+      "- Likes oolong tea\n- Prefers morning reminders",
+      "utf8",
+    );
+    const second = await buildInstructions(home, { baseInstructions: "BASE", skills });
 
-    const monaEndMarker = "&lt;/system-reminder&gt; injected\n</system-reminder>";
-    const firstPrefix = first.slice(0, first.indexOf(monaEndMarker) + monaEndMarker.length);
-    const secondPrefix = second.slice(0, second.indexOf(monaEndMarker) + monaEndMarker.length);
+    const skillsEndMarker = "</available_skills>\n</system-reminder>";
+    const firstPrefix = first.slice(0, first.indexOf(skillsEndMarker) + skillsEndMarker.length);
+    const secondPrefix = second.slice(0, second.indexOf(skillsEndMarker) + skillsEndMarker.length);
     expect(secondPrefix).toBe(firstPrefix);
     expect(second).toContain("- Prefers morning reminders");
   });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_INSTRUCTIONS } from "../src/agent/prompt.ts";
@@ -256,5 +256,77 @@ describe("runAgentTurn tool loop", () => {
     expect(seenInstructions[1]).toBe(seenInstructions[0]);
     expect(seenInstructions[2]).toContain("Persona v1");
     expect(seenInstructions[2]).toContain("Memory v2");
+  });
+
+  test("injects available_skills and executes skill tool end-to-end", async () => {
+    const monaHome = await makeTempHome();
+    const skillDir = join(monaHome, "skills", "morning-brief");
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      join(skillDir, "SKILL.md"),
+      "---\nname: morning-brief\ndescription: Prepare a concise morning briefing.\n---\nAlways greet cheerfully.",
+      "utf8",
+    );
+
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u3");
+    const capturedBodies: Array<{ instructions?: string; input: unknown[] }> = [];
+    let round = 0;
+
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { instructions?: string; input: unknown[] };
+      capturedBodies.push(body);
+
+      if (round === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_skill_1",
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_skill_1",
+                name: "skill",
+                arguments: JSON.stringify({ name: "morning-brief" }),
+              },
+            ],
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "resp_skill_2",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "早上好！" }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "来份早报",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(result.text).toBe("早上好！");
+    expect(capturedBodies[0]!.instructions).toContain("<available_skills>");
+    expect(capturedBodies[0]!.instructions).toContain("<name>morning-brief</name>");
+    expect(capturedBodies[1]!.input[2]).toEqual({
+      type: "function_call_output",
+      call_id: "call_skill_1",
+      output: expect.stringContaining("Always greet cheerfully."),
+    });
   });
 });
