@@ -1,0 +1,91 @@
+export const OpCode = {
+  DISPATCH: 0,
+  HEARTBEAT: 1,
+  IDENTIFY: 2,
+  RESUME: 6,
+  RECONNECT: 7,
+  INVALID_SESSION: 9,
+  HELLO: 10,
+  HEARTBEAT_ACK: 11,
+} as const;
+
+export type OpCodeValue = (typeof OpCode)[keyof typeof OpCode];
+
+export const Intents = {
+  GROUP_AND_C2C_EVENT: 1 << 25,
+} as const;
+
+export interface GatewayPayload<T = unknown> {
+  op: number;
+  d?: T;
+  s?: number | null;
+  t?: string | null;
+  id?: string;
+}
+
+export interface HelloEventData {
+  heartbeat_interval: number;
+}
+
+export interface ReadyEventData {
+  version: number;
+  session_id: string;
+  user: {
+    id: string;
+    username: string;
+    bot: boolean;
+  };
+  shard?: [number, number];
+}
+
+export interface C2CAuthor {
+  id?: string;
+  user_openid?: string;
+  union_openid?: string;
+  username?: string;
+  bot?: boolean;
+}
+
+export interface C2CAttachment {
+  content_type: string;
+  filename?: string;
+  url: string;
+  size?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface C2CMessageCreateEvent {
+  id: string;
+  author: C2CAuthor;
+  content: string;
+  timestamp: string;
+  attachments?: C2CAttachment[];
+  message_scene?: {
+    source?: string;
+    ext?: string[];
+  };
+}
+
+export interface GatewayEventMap {
+  READY: ReadyEventData;
+  RESUMED: unknown;
+  C2C_MESSAGE_CREATE: C2CMessageCreateEvent;
+}
+
+export interface SendC2CMessageRequest {
+  content: string;
+  msg_type?: number;
+  msg_id?: string;
+  msg_seq?: number;
+  event_id?: string;
+}
+
+export interface SendC2CMessageResponse {
+  id: string;
+  timestamp: string;
+}
+
+export interface GatewayUrlResponse {
+  url: string;
+}
