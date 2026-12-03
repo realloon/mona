@@ -1,27 +1,43 @@
+import { runAgentTurn } from "./agent/runner.ts";
 import type { DeepSeekClient } from "./deepseek/client.ts";
-import type { ResponseInputItem, ResponseInputMessage } from "./deepseek/types.ts";
 import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
 import type { C2CMessageCreateEvent } from "./qq/types.ts";
 import type { SessionStore } from "./session/store.ts";
-import type { SessionRecord } from "./session/types.ts";
+import type { ToolCall, ToolDefinition } from "./tools/index.ts";
 
 export interface RegisterC2CChatOptions {
   gateway: QQGateway;
   apiClient: QQApiClient;
   deepseek: DeepSeekClient;
   sessionStore: SessionStore;
+  workspace?: string;
+  tools?: readonly ToolDefinition[];
+  executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
+  maxRounds?: number;
   logger: QQGatewayLogger;
   maxSeenIds?: number;
 }
 
 const EMPTY_INPUT_REPLY = "目前仅支持文字消息，发一段文字跟我聊聊吧。";
 const EMPTY_MODEL_REPLY = "（模型未返回有效文本内容）";
+const MAX_ROUNDS_REPLY = "已达到单轮工具调用上限，请继续告诉我下一步。";
 const ERROR_FALLBACK_REPLY = "抱歉，请求模型时出了点问题，请稍后再试。";
 const NEW_SESSION_COMMAND = "/new";
 
 export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => void {
-  const { gateway, apiClient, deepseek, sessionStore, logger, maxSeenIds = 1000 } = options;
+  const {
+    gateway,
+    apiClient,
+    deepseek,
+    sessionStore,
+    workspace = sessionStore.monaHome,
+    tools,
+    executeTool,
+    maxRounds,
+    logger,
+    maxSeenIds = 1000,
+  } = options;
   const seenMsgIds = new Set<string>();
 
   return gateway.on("C2C_MESSAGE_CREATE", async (event: C2CMessageCreateEvent) => {
@@ -73,73 +89,25 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     }
 
     const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
-    const history = await sessionStore.loadInputItems(sessionId);
-
-    const userItem: ResponseInputMessage = {
-      type: "message",
-      role: "user",
-      content: [{ type: "input_text", text: userText }],
-    };
-    const requestInput: ResponseInputItem[] = [...history, userItem];
-
-    const startedAt = Date.now();
-    const userTs = new Date().toISOString();
     let replyContent: string;
 
     try {
-      const { text, response } = await deepseek.replyText(requestInput);
-      const elapsedMs = Date.now() - startedAt;
-      const usage = response.usage;
-      const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
+      const result = await runAgentTurn({
+        deepseek,
+        sessionStore,
+        sessionId,
+        userText,
+        qqMsgId: event.id,
+        workspace,
+        tools,
+        executeTool,
+        maxRounds,
+        logger,
+      });
 
-      logger.info(
-        `[bot] DeepSeek replied in ${elapsedMs}ms (session=${sessionId}, id=${response.id}, in=${usage?.input_tokens ?? "?"}, cached=${cached}, out=${usage?.output_tokens ?? "?"})`,
-      );
-
-      const assistantTs = new Date().toISOString();
-      const assistantItems: ResponseInputItem[] =
-        Array.isArray(response.output) && response.output.length > 0
-          ? response.output
-          : text
-            ? [
-                {
-                  type: "message",
-                  role: "assistant",
-                  content: [{ type: "output_text", text }],
-                },
-              ]
-            : [];
-
-      const records: SessionRecord[] = [
-        {
-          type: "item",
-          ts: userTs,
-          source: "user",
-          qqMsgId: event.id,
-          item: userItem,
-        },
-        ...assistantItems.map(
-          (item): SessionRecord => ({
-            type: "item",
-            ts: assistantTs,
-            source: "assistant",
-            responseId: response.id,
-            item,
-          }),
-        ),
-        {
-          type: "usage",
-          ts: assistantTs,
-          responseId: response.id,
-          model: response.model,
-          usage: response.usage,
-        },
-      ];
-
-      await sessionStore.appendRecords(sessionId, records);
-      replyContent = text || EMPTY_MODEL_REPLY;
+      replyContent = result.text || (result.hitMaxRounds ? MAX_ROUNDS_REPLY : EMPTY_MODEL_REPLY);
     } catch (err) {
-      logger.error(`[bot] DeepSeek request failed for msgId=${event.id}`, err);
+      logger.error(`[bot] Agent turn failed for msgId=${event.id}`, err);
       replyContent = ERROR_FALLBACK_REPLY;
     }
 

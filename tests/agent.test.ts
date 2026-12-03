@@ -1,0 +1,173 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runAgentTurn } from "../src/agent/runner.ts";
+import { DeepSeekClient } from "../src/deepseek/client.ts";
+import type { QQGatewayLogger } from "../src/qq/gateway.ts";
+import { SessionStore } from "../src/session/store.ts";
+import { createDefaultTools } from "../src/tools/index.ts";
+
+const silentLogger: QQGatewayLogger = {
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+};
+
+const tempDirs: string[] = [];
+
+async function makeTempHome(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mona-agent-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("runAgentTurn tool loop", () => {
+  test("executes real file tools across rounds, persists verbatim items, and keeps byte-identical prefix", async () => {
+    const monaHome = await makeTempHome();
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u1");
+    const tools = createDefaultTools();
+
+    const capturedRequests: Array<{ model: string; input: unknown[]; tools?: unknown[] }> = [];
+    let callCount = 0;
+
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(String(init?.body)) as {
+        model: string;
+        input: unknown[];
+        tools?: unknown[];
+      };
+      capturedRequests.push(body);
+
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_1",
+            status: "completed",
+            model: "deepseek-flash",
+            output: [
+              {
+                id: "fc_1",
+                type: "function_call",
+                call_id: "call_write_1",
+                name: "write",
+                arguments: JSON.stringify({ path: "memo.txt", content: "hello from tool\n" }),
+              },
+            ],
+            usage: { input_tokens: 100, output_tokens: 20 },
+          }),
+        );
+      }
+
+      if (callCount === 2) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_2",
+            status: "completed",
+            model: "deepseek-flash",
+            output: [
+              {
+                id: "fc_2",
+                type: "function_call",
+                call_id: "call_read_1",
+                name: "read",
+                arguments: JSON.stringify({ path: "memo.txt" }),
+              },
+            ],
+            usage: {
+              input_tokens: 140,
+              output_tokens: 15,
+              input_tokens_details: { cached_tokens: 100 },
+            },
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "resp_3",
+          status: "completed",
+          model: "deepseek-flash",
+          output: [
+            {
+              id: "msg_3",
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              content: [{ type: "output_text", text: "已经写入并读取验证完毕。" }],
+            },
+          ],
+          usage: {
+            input_tokens: 180,
+            output_tokens: 12,
+            input_tokens_details: { cached_tokens: 140 },
+          },
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({
+      apiKey: "sk-test",
+      defaultModel: "deepseek-flash",
+      defaultTools: tools,
+      fetchFn,
+    });
+
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "帮我写一个 memo.txt 并读出来",
+      qqMsgId: "qq-1",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(result.text).toBe("已经写入并读取验证完毕。");
+    expect(result.rounds).toBe(3);
+    expect(result.hitMaxRounds).toBe(false);
+
+    // File was actually created inside monaHome
+    expect(await readFile(join(monaHome, "memo.txt"), "utf8")).toBe("hello from tool\n");
+
+    // Tools advertised identically on every round
+    expect(capturedRequests.length).toBe(3);
+    expect(JSON.stringify(capturedRequests[0]!.tools)).toBe(JSON.stringify(tools));
+    expect(JSON.stringify(capturedRequests[1]!.tools)).toBe(JSON.stringify(tools));
+    expect(JSON.stringify(capturedRequests[2]!.tools)).toBe(JSON.stringify(tools));
+
+    // Byte-identical prefixes across rounds
+    const req1 = capturedRequests[0]!.input;
+    const req2 = capturedRequests[1]!.input;
+    const req3 = capturedRequests[2]!.input;
+    expect(JSON.stringify(req2.slice(0, req1.length))).toBe(JSON.stringify(req1));
+    expect(JSON.stringify(req3.slice(0, req2.length))).toBe(JSON.stringify(req2));
+
+    // Verify tool outputs fed back to model
+    expect(req2[2]).toEqual({
+      type: "function_call_output",
+      call_id: "call_write_1",
+      output: "Created memo.txt",
+    });
+    expect(req3[4]).toEqual({
+      type: "function_call_output",
+      call_id: "call_read_1",
+      output: "1: hello from tool",
+    });
+
+    // Persisted session JSONL replays byte-identically for next user turn
+    const persisted = await sessionStore.loadInputItems(sessionId);
+    expect(persisted.length).toBe(6);
+    expect(JSON.stringify(persisted.slice(0, req3.length))).toBe(JSON.stringify(req3));
+  });
+});

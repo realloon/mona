@@ -1,5 +1,7 @@
+import type { ToolCall, ToolDefinition } from "../tools/types.ts";
 import type {
   CreateResponseRequest,
+  ResponseFunctionCallItem,
   ResponseInputItem,
   ResponseObject,
   ResponseOutputMessage,
@@ -9,6 +11,7 @@ export interface DeepSeekClientOptions {
   apiKey: string;
   defaultModel?: string;
   defaultInstructions?: string;
+  defaultTools?: readonly ToolDefinition[];
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }
@@ -79,10 +82,29 @@ export function extractOutputText(response: ResponseObject): string {
   return "";
 }
 
+export function extractFunctionCalls(response: ResponseObject): ToolCall[] {
+  if (!Array.isArray(response.output)) {
+    return [];
+  }
+
+  const calls: ToolCall[] = [];
+  for (const item of response.output) {
+    if (item.type !== "function_call") continue;
+    const fc = item as ResponseFunctionCallItem;
+    calls.push({
+      callId: fc.call_id ?? "",
+      name: fc.name ?? "",
+      arguments: fc.arguments ?? "",
+    });
+  }
+  return calls;
+}
+
 export class DeepSeekClient {
   private readonly apiKey: string;
   private readonly defaultModel: string;
   private readonly defaultInstructions?: string;
+  private readonly defaultTools?: readonly ToolDefinition[];
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
 
@@ -90,6 +112,7 @@ export class DeepSeekClient {
     this.apiKey = options.apiKey;
     this.defaultModel = options.defaultModel ?? "deepseek-flash";
     this.defaultInstructions = options.defaultInstructions;
+    this.defaultTools = options.defaultTools;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.fetchFn = options.fetchFn ?? fetch;
   }
@@ -103,6 +126,9 @@ export class DeepSeekClient {
       model: params.model ?? this.defaultModel,
       ...(params.instructions === undefined && this.defaultInstructions !== undefined
         ? { instructions: this.defaultInstructions }
+        : {}),
+      ...(params.tools === undefined && this.defaultTools !== undefined
+        ? { tools: this.defaultTools }
         : {}),
     };
 

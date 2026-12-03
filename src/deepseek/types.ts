@@ -1,3 +1,5 @@
+import type { ToolDefinition } from "../tools/types.ts";
+
 export type ResponseInputContentPart =
   | { type: "input_text"; text: string }
   | { type: "input_image"; image_url?: string; file_id?: string }
@@ -9,8 +11,25 @@ export interface ResponseInputMessage {
   content: string | ResponseInputContentPart[];
 }
 
+export interface ResponseFunctionCallItem {
+  id?: string;
+  type: "function_call";
+  call_id: string;
+  name: string;
+  arguments: string;
+  status?: string;
+}
+
+export interface ResponseFunctionCallOutputItem {
+  type: "function_call_output";
+  call_id: string;
+  output: string;
+}
+
 export type ResponseInputItem =
   | ResponseInputMessage
+  | ResponseFunctionCallItem
+  | ResponseFunctionCallOutputItem
   | ResponseOutputItem
   | Record<string, unknown>;
 
@@ -23,9 +42,9 @@ export interface CreateResponseRequest {
   max_output_tokens?: number;
   stream?: boolean;
   reasoning?: {
-    effort?: "none" | "low" | "medium" | "high";
+    effort?: "none" | "low" | "medium" | "high" | "max";
   };
-  tools?: Array<Record<string, unknown>>;
+  tools?: readonly ToolDefinition[];
 }
 
 export interface OutputTextPart {
@@ -62,6 +81,7 @@ export interface ResponseReasoningItem {
 export type ResponseOutputItem =
   | ResponseOutputMessage
   | ResponseReasoningItem
+  | ResponseFunctionCallItem
   | { type: string; [key: string]: unknown };
 
 export interface ResponseUsage {

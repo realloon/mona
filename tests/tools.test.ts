@@ -1,0 +1,166 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDefaultTools, executeToolCall } from "../src/tools/index.ts";
+import { truncateOutput } from "../src/tools/run.ts";
+
+const tempDirs: string[] = [];
+
+async function makeWorkspace(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mona-tools-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("tools", () => {
+  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, read, write, patch", () => {
+    const tools = createDefaultTools();
+    expect(tools.slice(0, 2)).toEqual([
+      { type: "deepseek_web_search" },
+      { type: "deepseek_read_url" },
+    ]);
+    const names = tools
+      .filter((t) => t.type === "function")
+      .map((t) => t.name);
+    expect(names).toEqual(["run", "read", "write", "patch"]);
+  });
+
+  test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {
+    const ws = await makeWorkspace();
+
+    const created = await executeToolCall(
+      { callId: "c1", name: "write", arguments: JSON.stringify({ path: "notes/hello.txt", content: "a\nb\nc\n" }) },
+      ws,
+    );
+    expect(created).toBe("Created notes/hello.txt");
+
+    const slice = await executeToolCall(
+      { callId: "c2", name: "read", arguments: JSON.stringify({ path: "notes/hello.txt", offset: 2, limit: 1 }) },
+      ws,
+    );
+    expect(slice).toBe("2: b\n[truncated; next offset: 3]");
+
+    // Empty file
+    await writeFile(join(ws, "empty.txt"), "", "utf8");
+    const emptyRes = await executeToolCall(
+      { callId: "c3", name: "read", arguments: JSON.stringify({ path: "empty.txt" }) },
+      ws,
+    );
+    expect(emptyRes).toBe("[empty file]");
+
+    // Preserve UTF-8 BOM on overwrite
+    const bomPath = join(ws, "bom.txt");
+    await writeFile(bomPath, Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
+    const updated = await executeToolCall(
+      { callId: "c4", name: "write", arguments: JSON.stringify({ path: "bom.txt", content: "updated" }) },
+      ws,
+    );
+    expect(updated).toBe("Updated bom.txt");
+    const rawBom = await readFile(bomPath);
+    expect(Array.from(rawBom.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+
+    // Reject binary file
+    await writeFile(join(ws, "bin.dat"), Buffer.from([0x00, 0x01, 0x02]));
+    const binRes = await executeToolCall(
+      { callId: "c5", name: "read", arguments: JSON.stringify({ path: "bin.dat" }) },
+      ws,
+    );
+    expect(binRes).toContain("error: read cannot read binary file");
+  });
+
+  test("patch supports add, update with anchor & CRLF preservation, delete, and pre-write validation", async () => {
+    const ws = await makeWorkspace();
+    await writeFile(join(ws, "keep.txt"), "alpha\r\nbeta\r\ngamma\r\n", "utf8");
+    await writeFile(join(ws, "drop.txt"), "bye\n", "utf8");
+
+    const patchText = [
+      "*** Begin Patch",
+      "*** Add File: added.txt",
+      "+first",
+      "+second",
+      "*** Update File: keep.txt",
+      "@@ alpha",
+      "-beta",
+      "+BETA",
+      " gamma",
+      "*** End of File",
+      "*** Delete File: drop.txt",
+      "*** End Patch",
+    ].join("\n");
+
+    const res = await executeToolCall(
+      { callId: "p1", name: "patch", arguments: JSON.stringify({ patchText }) },
+      ws,
+    );
+    expect(res).toBe("Applied patch to 3 files");
+    expect(await readFile(join(ws, "added.txt"), "utf8")).toBe("first\nsecond\n");
+    expect(await readFile(join(ws, "keep.txt"), "utf8")).toBe("alpha\r\nBETA\r\ngamma\r\n");
+
+    const missingCheck = await executeToolCall(
+      { callId: "p2", name: "read", arguments: JSON.stringify({ path: "drop.txt" }) },
+      ws,
+    );
+    expect(missingCheck).toContain("error: read file does not exist");
+
+    // Pre-write validation: failing second op must not apply first op
+    const atomicFailPatch = [
+      "*** Begin Patch",
+      "*** Add File: should-not-exist.txt",
+      "+nope",
+      "*** Update File: keep.txt",
+      "@@",
+      "-does-not-match",
+      "+x",
+      "*** End Patch",
+    ].join("\n");
+
+    const failRes = await executeToolCall(
+      { callId: "p3", name: "patch", arguments: JSON.stringify({ patchText: atomicFailPatch }) },
+      ws,
+    );
+    expect(failRes).toContain("error: failed to find expected lines");
+    const notCreated = await executeToolCall(
+      { callId: "p4", name: "read", arguments: JSON.stringify({ path: "should-not-exist.txt" }) },
+      ws,
+    );
+    expect(notCreated).toContain("error: read file does not exist");
+  });
+
+  test("run executes command in workspace, reports exit code, and truncates safely by UTF-8 bytes", async () => {
+    const ws = await makeWorkspace();
+
+    const ok = await executeToolCall(
+      { callId: "r1", name: "run", arguments: JSON.stringify({ command: "printf 'hi-mona' && echo '' && pwd" }) },
+      ws,
+    );
+    expect(ok).toContain("hi-mona");
+    expect(ok).toEndWith("[exit code 0]");
+
+    const fail = await executeToolCall(
+      { callId: "r2", name: "run", arguments: JSON.stringify({ command: "echo oops >&2; exit 7" }) },
+      ws,
+    );
+    expect(fail).toBe("oops\n[exit code 7]");
+
+    // UTF-8 safe truncation with multibyte CJK characters (3 bytes each)
+    const truncated = truncateOutput("你好世界测试", 7);
+    expect(truncated).toStartWith("你好\n[output truncated;");
+  });
+
+  test("rejects unknown arguments cleanly", async () => {
+    const ws = await makeWorkspace();
+    const res = await executeToolCall(
+      { callId: "e1", name: "run", arguments: JSON.stringify({ command: "echo hi", extra: 1 }) },
+      ws,
+    );
+    expect(res).toBe("error: run does not support argument 'extra'");
+  });
+});
