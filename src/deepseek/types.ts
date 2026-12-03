@@ -9,7 +9,10 @@ export interface ResponseInputMessage {
   content: string | ResponseInputContentPart[];
 }
 
-export type ResponseInputItem = ResponseInputMessage | Record<string, unknown>;
+export type ResponseInputItem =
+  | ResponseInputMessage
+  | ResponseOutputItem
+  | Record<string, unknown>;
 
 export interface CreateResponseRequest {
   model: string;

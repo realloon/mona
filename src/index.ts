@@ -6,6 +6,7 @@ import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
 import { QQGateway } from "./qq/gateway.ts";
 import { Intents } from "./qq/types.ts";
+import { SessionStore } from "./session/store.ts";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -23,6 +24,8 @@ async function main(): Promise<void> {
     defaultModel: config.deepseek.model,
   });
 
+  const sessionStore = new SessionStore();
+
   const gateway = new QQGateway({
     tokenManager,
     apiClient,
@@ -30,7 +33,7 @@ async function main(): Promise<void> {
     logger,
   });
 
-  registerC2CChatHandler({ gateway, apiClient, deepseek, logger });
+  registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger });
 
   const shutdown = (signal: string) => {
     logger.info(`[main] Received ${signal}, shutting down...`);
@@ -40,7 +43,9 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
-  logger.info(`[main] Starting Mona QQ Bot (model=${config.deepseek.model})...`);
+  logger.info(
+    `[main] Starting Mona QQ Bot (model=${config.deepseek.model}, home=${sessionStore.monaHome})...`,
+  );
   await gateway.start();
 }
 
