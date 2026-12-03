@@ -5,6 +5,7 @@ import {
 } from "../deepseek/client.ts";
 import type {
   ResponseFunctionCallOutputItem,
+  ResponseInputContentPart,
   ResponseInputItem,
   ResponseInputMessage,
   ResponseObject,
@@ -25,7 +26,8 @@ export interface RunAgentTurnOptions {
   deepseek: DeepSeekClient;
   sessionStore: SessionStore;
   sessionId: string;
-  userText: string;
+  userText?: string;
+  userContent?: ResponseInputContentPart[];
   qqMsgId?: string;
   workspace: string;
   instructions?: string;
@@ -52,6 +54,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     sessionStore,
     sessionId,
     userText,
+    userContent,
     qqMsgId,
     workspace,
     instructions,
@@ -63,6 +66,16 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     logger,
   } = options;
 
+  const contentParts: ResponseInputContentPart[] =
+    userContent && userContent.length > 0
+      ? userContent
+      : userText
+        ? [{ type: "input_text", text: userText }]
+        : [];
+  if (contentParts.length === 0) {
+    throw new Error("runAgentTurn requires non-empty userText or userContent");
+  }
+
   const skills = await listSkills(workspace);
   const runTool = executeTool ?? ((call, dir) => executeToolCall(call, dir, { speak, skills }));
   const resolvedInstructions =
@@ -71,7 +84,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
   const userItem: ResponseInputMessage = {
     type: "message",
     role: "user",
-    content: [{ type: "input_text", text: userText }],
+    content: contentParts,
   };
   const input: ResponseInputItem[] = [...history, userItem];
   const userTs = new Date().toISOString();

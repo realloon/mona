@@ -1,8 +1,9 @@
 import { runAgentTurn } from "./agent/runner.ts";
 import type { DeepSeekClient } from "./deepseek/client.ts";
+import type { ResponseInputContentPart } from "./deepseek/types.ts";
 import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
-import type { C2CMessageCreateEvent } from "./qq/types.ts";
+import type { C2CAttachment, C2CMessageCreateEvent } from "./qq/types.ts";
 import type { SessionStore } from "./session/store.ts";
 import type { SpeakToolContext, ToolCall, ToolDefinition } from "./tools/index.ts";
 
@@ -17,14 +18,57 @@ export interface RegisterC2CChatOptions {
   maxRounds?: number;
   logger: QQGatewayLogger;
   maxSeenIds?: number;
+  fetchFn?: typeof fetch;
 }
 
-const EMPTY_INPUT_REPLY = "目前仅支持文字消息，发一段文字跟我聊聊吧。";
+const EMPTY_INPUT_REPLY = "目前支持文字和图片消息，发一段文字或图片跟我聊聊吧。";
+const IMAGE_UPLOAD_ERROR_REPLY = "抱歉，读取图片时出了点问题，请稍后再试。";
 const EMPTY_MODEL_REPLY = "（模型未返回有效文本内容）";
 const MAX_ROUNDS_REPLY = "已达到单轮工具调用上限，请继续告诉我下一步。";
 const ERROR_FALLBACK_REPLY = "抱歉，请求模型时出了点问题，请稍后再试。";
 const NEW_SESSION_COMMAND = "/new";
 const MAX_PASSIVE_REPLIES = 5;
+const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000;
+
+const IMAGE_MIME_MAP: Record<string, { mime: string; ext: string }> = {
+  "image/jpeg": { mime: "image/jpeg", ext: "jpg" },
+  "image/jpg": { mime: "image/jpeg", ext: "jpg" },
+  "image/png": { mime: "image/png", ext: "png" },
+  "image/gif": { mime: "image/gif", ext: "gif" },
+  "image/webp": { mime: "image/webp", ext: "webp" },
+};
+
+interface NormalizedImageAttachment {
+  url: string;
+  contentType: string;
+  filename: string;
+}
+
+function normalizeAttachmentUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("//")) {
+    return `https:${trimmed}`;
+  }
+  return `https://${trimmed}`;
+}
+
+function parseImageAttachment(attachment: C2CAttachment): NormalizedImageAttachment | null {
+  if (!attachment.url?.trim()) return null;
+  const rawMime = attachment.content_type?.split(";")[0]?.trim().toLowerCase() ?? "";
+  const matched = IMAGE_MIME_MAP[rawMime];
+  if (!matched) return null;
+
+  const filename = attachment.filename?.trim() || `image.${matched.ext}`;
+  return {
+    url: normalizeAttachmentUrl(attachment.url),
+    contentType: matched.mime,
+    filename,
+  };
+}
 
 export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => void {
   const {
@@ -38,6 +82,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     maxRounds,
     logger,
     maxSeenIds = 1000,
+    fetchFn = fetch,
   } = options;
   const seenMsgIds = new Set<string>();
 
@@ -62,12 +107,15 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     }
 
     const userText = event.content.trim();
+    const imageAttachments = (event.attachments ?? [])
+      .map(parseImageAttachment)
+      .filter((item): item is NormalizedImageAttachment => item !== null);
     const chatKey = `c2c:${openid}`;
     logger.info(
-      `[bot] C2C message from ${openid} (msgId=${event.id}): ${JSON.stringify(userText)}`,
+      `[bot] C2C message from ${openid} (msgId=${event.id}, images=${imageAttachments.length}): ${JSON.stringify(userText)}`,
     );
 
-    if (!userText) {
+    if (!userText && imageAttachments.length === 0) {
       await apiClient.sendC2CMessage(openid, {
         content: EMPTY_INPUT_REPLY,
         msg_id: event.id,
@@ -75,7 +123,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       return;
     }
 
-    if (userText.toLowerCase() === NEW_SESSION_COMMAND) {
+    if (imageAttachments.length === 0 && userText.toLowerCase() === NEW_SESSION_COMMAND) {
       const newSessionId = await sessionStore.resetSession(chatKey);
       logger.info(`[bot] Reset session for ${chatKey} -> ${newSessionId}`);
       await apiClient.sendC2CMessage(openid, {
@@ -83,6 +131,53 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
         msg_id: event.id,
       });
       return;
+    }
+
+    const userContent: ResponseInputContentPart[] = [];
+    if (userText) {
+      userContent.push({ type: "input_text", text: userText });
+    }
+
+    if (imageAttachments.length > 0) {
+      try {
+        const uploadedImages = await Promise.all(
+          imageAttachments.map(async (image) => {
+            const res = await fetchFn(image.url, {
+              signal: AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT_MS),
+            });
+            if (!res.ok) {
+              throw new Error(`Failed to download QQ image (HTTP ${res.status}): ${image.url}`);
+            }
+
+            const data = new Uint8Array(await res.arrayBuffer());
+            if (data.byteLength === 0) {
+              throw new Error(`Downloaded QQ image is empty: ${image.url}`);
+            }
+            if (data.byteLength > MAX_IMAGE_BYTES) {
+              throw new Error(`Image exceeds 64 MiB limit (${data.byteLength} bytes)`);
+            }
+
+            const uploaded = await deepseek.uploadFile({
+              data,
+              filename: image.filename,
+              contentType: image.contentType,
+              purpose: "user_data",
+            });
+            logger.info(
+              `[bot] Uploaded QQ image ${image.filename} -> ${uploaded.id} (${data.byteLength} bytes)`,
+            );
+            return { type: "input_image" as const, file_id: uploaded.id };
+          }),
+        );
+        userContent.push(...uploadedImages);
+      } catch (err) {
+        logger.error(`[bot] Failed to process image attachment(s) for msgId=${event.id}`, err);
+        await apiClient.sendC2CMessage(openid, {
+          content: IMAGE_UPLOAD_ERROR_REPLY,
+          msg_id: event.id,
+        });
+        return;
+      }
     }
 
     const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
@@ -136,7 +231,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
         deepseek,
         sessionStore,
         sessionId,
-        userText,
+        userContent,
         qqMsgId: event.id,
         workspace,
         tools,

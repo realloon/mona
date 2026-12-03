@@ -142,4 +142,48 @@ describe("DeepSeekClient", () => {
     });
     expect(Array.from(bytes)).toEqual([1, 2, 3, 4]);
   });
+
+  test("uploadFile sends multipart POST /files with purpose before file", async () => {
+    let capturedUrl = "";
+    let capturedAuth = "";
+    let fieldOrder: string[] = [];
+    let uploadedFilename = "";
+    let uploadedPurpose = "";
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      const form = init?.body as FormData;
+      fieldOrder = Array.from(form.keys());
+      uploadedPurpose = String(form.get("purpose"));
+      const file = form.get("file") as File;
+      uploadedFilename = file.name;
+
+      return new Response(
+        JSON.stringify({
+          id: "file-api-img-1",
+          object: "file",
+          bytes: 4,
+          filename: file.name,
+          purpose: uploadedPurpose,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new DeepSeekClient({ apiKey: "sk-files", fetchFn });
+    const uploaded = await client.uploadFile({
+      data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      filename: "shot.png",
+      contentType: "image/png",
+      purpose: "user_data",
+    });
+
+    expect(capturedUrl).toBe("https://api.deepseek.com/files");
+    expect(capturedAuth).toBe("Bearer sk-files");
+    expect(fieldOrder).toEqual(["purpose", "file"]);
+    expect(uploadedPurpose).toBe("user_data");
+    expect(uploadedFilename).toBe("shot.png");
+    expect(uploaded.id).toBe("file-api-img-1");
+  });
 });

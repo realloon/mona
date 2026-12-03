@@ -6,6 +6,8 @@ import type {
   ResponseInputItem,
   ResponseObject,
   ResponseOutputMessage,
+  UploadedFileObject,
+  UploadFileRequest,
 } from "./types.ts";
 
 export interface DeepSeekClientOptions {
@@ -271,5 +273,75 @@ export class DeepSeekClient {
     }
 
     return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async uploadFile(
+    params: UploadFileRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<UploadedFileObject> {
+    const form = new FormData();
+    // DeepSeek Files API requires `purpose` to appear before `file` in multipart/form-data.
+    form.append("purpose", params.purpose);
+    const bytes = new Uint8Array(params.data.byteLength);
+    bytes.set(params.data);
+    form.append("file", new File([bytes], params.filename, { type: params.contentType }));
+
+    const uploadTimeoutMs = Math.max(this.timeoutMs, 120_000);
+    const timeoutSignal = AbortSignal.timeout(uploadTimeoutMs);
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, timeoutSignal])
+      : timeoutSignal;
+
+    const response = await this.fetchFn(`${DEEPSEEK_API_BASE_URL}/files`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: form,
+      signal,
+    });
+
+    const text = await response.text();
+    const requestId = response.headers.get("x-request-id") ?? undefined;
+
+    let parsed: unknown;
+    if (text.length > 0) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        if (!response.ok) {
+          throw new DeepSeekApiError({
+            message: `DeepSeek API POST /files failed (HTTP ${response.status}): ${text}`,
+            status: response.status,
+            requestId,
+            body: text,
+          });
+        }
+        throw new Error(`DeepSeek API POST /files returned non-JSON body: ${text}`);
+      }
+    }
+
+    if (!response.ok) {
+      const errObj = (parsed ?? {}) as RawErrorPayload;
+      const code = errObj.error?.code ?? undefined;
+      const type = errObj.error?.type ?? undefined;
+      const detail = errObj.error?.message ?? errObj.message ?? text;
+      const reqSuffix = requestId ? `, requestId=${requestId}` : "";
+      throw new DeepSeekApiError({
+        message: `DeepSeek API POST /files failed (HTTP ${response.status}, code=${code ?? "unknown"}${reqSuffix}): ${detail}`,
+        status: response.status,
+        code,
+        type,
+        requestId,
+        body: text,
+      });
+    }
+
+    const uploaded = parsed as UploadedFileObject;
+    if (!uploaded?.id) {
+      throw new Error(`DeepSeek API POST /files response did not include file id: ${text}`);
+    }
+
+    return uploaded;
   }
 }

@@ -562,4 +562,143 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     gateway.stop();
   });
+
+  test("downloads QQ image attachment, uploads to DeepSeek Files API, and sends input_image", async () => {
+    const downloadedUrls: string[] = [];
+    const llmInputs: unknown[][] = [];
+    const qqReplies: string[] = [];
+    let turn = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url === "https://multimedia.nt.qq.com.cn/shot.png") {
+        downloadedUrls.push(url);
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200 });
+      }
+      if (url === "https://api.deepseek.com/files") {
+        return new Response(
+          JSON.stringify({
+            id: "file-api-pic-1",
+            object: "file",
+            filename: "shot.png",
+            purpose: "user_data",
+          }),
+        );
+      }
+      if (url.endsWith("/responses")) {
+        turn += 1;
+        const body = JSON.parse(String(init?.body)) as { input: unknown[] };
+        llmInputs.push(body.input);
+        return new Response(
+          JSON.stringify({
+            id: `resp_img_${turn}`,
+            status: "completed",
+            output: [
+              {
+                id: `msg_img_${turn}`,
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: turn === 1 ? "这是一张截图。" : "是的，就是刚才那张图。" }],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/v2/users/USER_IMG/messages")) {
+        const body = JSON.parse(String(init?.body)) as { markdown: { content: string } };
+        qqReplies.push(body.markdown.content);
+        return new Response(
+          JSON.stringify({ id: `qq-img-${qqReplies.length}`, timestamp: "2026-12-04T07:20:00Z" }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+      fetchFn,
+    });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    // Turn 1: pure image message (empty text, protocol-relative URL)
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-img-1",
+        author: { user_openid: "USER_IMG" },
+        content: "",
+        timestamp: "2026-12-04T07:20:00+08:00",
+        attachments: [
+          {
+            content_type: "image/png",
+            filename: "shot.png",
+            url: "//multimedia.nt.qq.com.cn/shot.png",
+          },
+        ],
+      },
+    });
+    await Bun.sleep(30);
+
+    // Turn 2: follow-up text question reuses persisted file_id in history
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 2,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-img-2",
+        author: { user_openid: "USER_IMG" },
+        content: "能看清细节吗",
+        timestamp: "2026-12-04T07:20:05+08:00",
+      },
+    });
+    await Bun.sleep(30);
+
+    expect(downloadedUrls).toEqual(["https://multimedia.nt.qq.com.cn/shot.png"]);
+    expect(llmInputs.length).toBe(2);
+    expect(llmInputs[0]).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_image", file_id: "file-api-pic-1" }],
+      },
+    ]);
+    // Turn 2 preserves Turn 1's input_image verbatim as prefix
+    expect(JSON.stringify(llmInputs[1]![0])).toBe(JSON.stringify(llmInputs[0]![0]));
+    expect(qqReplies).toEqual(["这是一张截图。", "是的，就是刚才那张图。"]);
+
+    gateway.stop();
+  });
 });

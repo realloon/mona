@@ -122,3 +122,21 @@ export interface CreateTtsRequest {
   format?: TtsFormat;
   filter_markdown?: boolean;
 }
+
+export type FilePurpose = "user_data" | "text_recognition" | "rich_layout_recognition";
+
+export interface UploadFileRequest {
+  data: Uint8Array;
+  filename: string;
+  contentType: string;
+  purpose: FilePurpose;
+}
+
+export interface UploadedFileObject {
+  id: string;
+  object?: string;
+  bytes?: number;
+  created_at?: number;
+  filename?: string;
+  purpose?: string;
+}
