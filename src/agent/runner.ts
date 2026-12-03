@@ -12,7 +12,12 @@ import type {
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { SessionRecord } from "../session/types.ts";
-import { executeToolCall, type ToolCall, type ToolDefinition } from "../tools/index.ts";
+import {
+  executeToolCall,
+  type SpeakToolContext,
+  type ToolCall,
+  type ToolDefinition,
+} from "../tools/index.ts";
 import { buildInstructions } from "./prompt.ts";
 
 export interface RunAgentTurnOptions {
@@ -24,6 +29,7 @@ export interface RunAgentTurnOptions {
   workspace: string;
   instructions?: string;
   tools?: readonly ToolDefinition[];
+  speak?: SpeakToolContext;
   executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
   maxRounds?: number;
   logger: QQGatewayLogger;
@@ -48,7 +54,8 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     workspace,
     instructions,
     tools,
-    executeTool = (call, dir) => executeToolCall(call, dir),
+    speak,
+    executeTool = (call, dir) => executeToolCall(call, dir, { speak }),
     maxRounds = DEFAULT_MAX_ROUNDS,
     logger,
   } = options;

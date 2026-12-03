@@ -4,7 +4,7 @@ import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
 import type { C2CMessageCreateEvent } from "./qq/types.ts";
 import type { SessionStore } from "./session/store.ts";
-import type { ToolCall, ToolDefinition } from "./tools/index.ts";
+import type { SpeakToolContext, ToolCall, ToolDefinition } from "./tools/index.ts";
 
 export interface RegisterC2CChatOptions {
   gateway: QQGateway;
@@ -85,7 +85,36 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     }
 
     const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
-    let replyContent: string;
+    let nextSeq = 1;
+    let directMessagesSent = 0;
+
+    const speak: SpeakToolContext = {
+      synthesizeSpeech: (text, voice, signal) =>
+        deepseek.synthesizeSpeech(
+          { text, voice_id: voice, format: "pcm", filter_markdown: true },
+          { signal },
+        ),
+      sendVoice: async (silkData, durationMs) => {
+        const uploaded = await apiClient.uploadC2CMedia(openid, {
+          file_type: 3,
+          file_name: "voice.silk",
+          file_data: Buffer.from(silkData).toString("base64"),
+          srv_send_msg: false,
+        });
+        const seq = nextSeq++;
+        const sent = await apiClient.sendC2CMediaMessage(openid, {
+          file_info: uploaded.file_info,
+          msg_id: event.id,
+          msg_seq: seq,
+        });
+        directMessagesSent += 1;
+        logger.info(
+          `[bot] Sent voice to ${openid} (replyId=${sent.id}, seq=${seq}, duration=${(durationMs / 1000).toFixed(1)}s, bytes=${silkData.byteLength})`,
+        );
+      },
+    };
+
+    let replyContent: string | null = null;
 
     try {
       const result = await runAgentTurn({
@@ -96,22 +125,37 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
         qqMsgId: event.id,
         workspace,
         tools,
+        speak,
         executeTool,
         maxRounds,
         logger,
       });
 
-      replyContent = result.text || (result.hitMaxRounds ? MAX_ROUNDS_REPLY : EMPTY_MODEL_REPLY);
+      if (result.text) {
+        replyContent = result.text;
+      } else if (result.hitMaxRounds) {
+        replyContent = MAX_ROUNDS_REPLY;
+      } else if (directMessagesSent === 0) {
+        replyContent = EMPTY_MODEL_REPLY;
+      }
     } catch (err) {
       logger.error(`[bot] Agent turn failed for msgId=${event.id}`, err);
       replyContent = ERROR_FALLBACK_REPLY;
     }
 
+    if (replyContent === null) {
+      return;
+    }
+
+    const seq = nextSeq++;
     const sent = await apiClient.sendC2CMessage(openid, {
       content: replyContent,
       msg_id: event.id,
+      msg_seq: seq,
     });
 
-    logger.info(`[bot] Replied to ${openid} (replyId=${sent.id}, chars=${replyContent.length})`);
+    logger.info(
+      `[bot] Replied to ${openid} (replyId=${sent.id}, seq=${seq}, chars=${replyContent.length})`,
+    );
   });
 }

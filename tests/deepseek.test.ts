@@ -116,4 +116,30 @@ describe("DeepSeekClient", () => {
       expect(apiErr.requestId).toBe("req-abc");
     }
   });
+
+  test("synthesizeSpeech sends POST /v1/tools/tts with pcm format and returns audio bytes", async () => {
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> | undefined;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new DeepSeekClient({ apiKey: "sk-tts", fetchFn });
+    const bytes = await client.synthesizeSpeech({ text: "你好" });
+
+    expect(capturedUrl).toBe("https://api.deepseek.com/v1/tools/tts");
+    expect(capturedBody).toEqual({
+      text: "你好",
+      voice_id: "stella",
+      format: "pcm",
+      filter_markdown: true,
+    });
+    expect(Array.from(bytes)).toEqual([1, 2, 3, 4]);
+  });
 });

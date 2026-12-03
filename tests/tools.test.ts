@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe("tools", () => {
-  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, read, write, patch", () => {
+  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, read, write, patch, speak", () => {
     const tools = createDefaultTools();
     expect(tools.slice(0, 2)).toEqual([
       { type: "deepseek_web_search" },
@@ -30,7 +30,7 @@ describe("tools", () => {
     const names = tools
       .filter((t) => t.type === "function")
       .map((t) => t.name);
-    expect(names).toEqual(["run", "read", "write", "patch"]);
+    expect(names).toEqual(["run", "read", "write", "patch", "speak"]);
   });
 
   test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {
@@ -162,5 +162,44 @@ describe("tools", () => {
       ws,
     );
     expect(res).toBe("error: run does not support argument 'extra'");
+  });
+
+  test("speak synthesizes PCM, encodes to SILK v3, and sends voice", async () => {
+    const ws = await makeWorkspace();
+    const sent: Array<{ bytes: Uint8Array; durationMs: number }> = [];
+    let requestedVoice = "";
+
+    const res = await executeToolCall(
+      { callId: "s1", name: "speak", arguments: JSON.stringify({ text: "晚安", voice: "tide" }) },
+      ws,
+      {
+        speak: {
+          synthesizeSpeech: async (_text, voice) => {
+            requestedVoice = voice;
+            return new Uint8Array(24_000 * 2); // 1s of 24kHz 16-bit mono PCM
+          },
+          sendVoice: async (bytes, durationMs) => {
+            sent.push({ bytes, durationMs });
+          },
+        },
+      },
+    );
+
+    expect(requestedVoice).toBe("tide");
+    expect(res).toBe("Sent voice message (1.0s, tide)");
+    expect(sent.length).toBe(1);
+    expect(Buffer.from(sent[0]!.bytes.subarray(0, 10)).toString("ascii")).toContain("#!SILK_V3");
+
+    const invalidVoice = await executeToolCall(
+      { callId: "s2", name: "speak", arguments: JSON.stringify({ text: "hi", voice: "unknown" }) },
+      ws,
+      {
+        speak: {
+          synthesizeSpeech: async () => new Uint8Array(0),
+          sendVoice: async () => {},
+        },
+      },
+    );
+    expect(invalidVoice).toBe("error: speak field 'voice' must be 'stella' or 'tide'");
   });
 });

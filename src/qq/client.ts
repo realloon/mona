@@ -2,8 +2,12 @@ import type { QQTokenManager } from "./auth.ts";
 import type {
   GatewayUrlResponse,
   SendC2CMarkdownPayload,
+  SendC2CMediaPayload,
+  SendC2CMediaRequest,
   SendC2CMessageRequest,
   SendC2CMessageResponse,
+  UploadC2CMediaRequest,
+  UploadC2CMediaResponse,
 } from "./types.ts";
 
 export interface QQApiClientOptions {
@@ -65,6 +69,40 @@ export class QQApiClient {
     const payload: SendC2CMarkdownPayload = {
       msg_type: 2,
       markdown: { content: params.content },
+      msg_seq: params.msg_seq ?? 1,
+      ...(params.msg_id !== undefined ? { msg_id: params.msg_id } : {}),
+      ...(params.event_id !== undefined ? { event_id: params.event_id } : {}),
+    };
+
+    return this.request<SendC2CMessageResponse>(
+      "POST",
+      `/v2/users/${encodeURIComponent(openid)}/messages`,
+      payload,
+    );
+  }
+
+  async uploadC2CMedia(
+    openid: string,
+    params: UploadC2CMediaRequest,
+  ): Promise<UploadC2CMediaResponse> {
+    const res = await this.request<UploadC2CMediaResponse>(
+      "POST",
+      `/v2/users/${encodeURIComponent(openid)}/files`,
+      params,
+    );
+    if (!res.file_info) {
+      throw new Error("QQ /files response did not include file_info");
+    }
+    return res;
+  }
+
+  async sendC2CMediaMessage(
+    openid: string,
+    params: SendC2CMediaRequest,
+  ): Promise<SendC2CMessageResponse> {
+    const payload: SendC2CMediaPayload = {
+      msg_type: 7,
+      media: { file_info: params.file_info },
       msg_seq: params.msg_seq ?? 1,
       ...(params.msg_id !== undefined ? { msg_id: params.msg_id } : {}),
       ...(params.event_id !== undefined ? { event_id: params.event_id } : {}),

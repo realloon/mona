@@ -112,3 +112,13 @@ export interface ResponseObject {
   usage?: ResponseUsage;
   error?: ResponseError | null;
 }
+
+export type TtsVoiceId = "stella" | "tide";
+export type TtsFormat = "wav" | "pcm";
+
+export interface CreateTtsRequest {
+  text: string;
+  voice_id?: TtsVoiceId;
+  format?: TtsFormat;
+  filter_markdown?: boolean;
+}

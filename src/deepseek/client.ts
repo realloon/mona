@@ -1,6 +1,7 @@
 import type { ToolCall, ToolDefinition } from "../tools/types.ts";
 import type {
   CreateResponseRequest,
+  CreateTtsRequest,
   ResponseFunctionCallItem,
   ResponseInputItem,
   ResponseObject,
@@ -218,5 +219,57 @@ export class DeepSeekClient {
       text: extractOutputText(response),
       response,
     };
+  }
+
+  async synthesizeSpeech(
+    params: CreateTtsRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<Uint8Array> {
+    const payload: CreateTtsRequest = {
+      text: params.text,
+      voice_id: params.voice_id ?? "stella",
+      format: params.format ?? "pcm",
+      filter_markdown: params.filter_markdown ?? true,
+    };
+
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, timeoutSignal])
+      : timeoutSignal;
+
+    const response = await this.fetchFn(`${DEEPSEEK_API_BASE_URL}/v1/tools/tts`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      const requestId = response.headers.get("x-request-id") ?? undefined;
+      let errObj: RawErrorPayload = {};
+      try {
+        errObj = JSON.parse(text) as RawErrorPayload;
+      } catch {
+        // Non-JSON error body
+      }
+      const code = errObj.error?.code ?? undefined;
+      const type = errObj.error?.type ?? undefined;
+      const detail = errObj.error?.message ?? errObj.message ?? text;
+      const reqSuffix = requestId ? `, requestId=${requestId}` : "";
+      throw new DeepSeekApiError({
+        message: `DeepSeek API POST /v1/tools/tts failed (HTTP ${response.status}, code=${code ?? "unknown"}${reqSuffix}): ${detail}`,
+        status: response.status,
+        code,
+        type,
+        requestId,
+        body: text,
+      });
+    }
+
+    return new Uint8Array(await response.arrayBuffer());
   }
 }

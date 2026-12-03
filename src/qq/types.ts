@@ -90,6 +90,37 @@ export interface SendC2CMarkdownPayload {
   event_id?: string;
 }
 
+export interface UploadC2CMediaRequest {
+  file_type: 1 | 2 | 3 | 4;
+  file_data: string;
+  srv_send_msg: false;
+  file_name?: string;
+}
+
+export interface UploadC2CMediaResponse {
+  file_uuid: string;
+  file_info: string;
+  ttl: number;
+  id?: string;
+}
+
+export interface SendC2CMediaRequest {
+  file_info: string;
+  msg_id?: string;
+  msg_seq?: number;
+  event_id?: string;
+}
+
+export interface SendC2CMediaPayload {
+  msg_type: 7;
+  media: {
+    file_info: string;
+  };
+  msg_id?: string;
+  msg_seq: number;
+  event_id?: string;
+}
+
 export interface SendC2CMessageResponse {
   id: string;
   timestamp: string;

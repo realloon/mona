@@ -324,4 +324,129 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     gateway.stop();
   });
+
+  test("handles speak tool call end-to-end with incrementing msg_seq and skips redundant empty text", async () => {
+    const uploadedFiles: unknown[] = [];
+    const sentMessages: Array<{
+      msg_type: number;
+      msg_id?: string;
+      msg_seq: number;
+      media?: { file_info: string };
+      markdown?: { content: string };
+    }> = [];
+    let llmRound = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url.endsWith("/v1/tools/tts")) {
+        return new Response(new Uint8Array(24_000 * 2));
+      }
+      if (url.includes("/v2/users/USER_VOICE/files")) {
+        uploadedFiles.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ file_uuid: "uuid-1", file_info: "file-info-silk-1", ttl: 3600 }),
+        );
+      }
+      if (url.includes("/v2/users/USER_VOICE/messages")) {
+        sentMessages.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ id: `qq-msg-${sentMessages.length}`, timestamp: "2026-12-04T05:00:00Z" }),
+        );
+      }
+      if (url.endsWith("/responses")) {
+        llmRound += 1;
+        if (llmRound === 1) {
+          return new Response(
+            JSON.stringify({
+              id: "resp_voice_1",
+              status: "completed",
+              output: [
+                {
+                  type: "function_call",
+                  call_id: "call_speak_1",
+                  name: "speak",
+                  arguments: JSON.stringify({ text: "早安呀" }),
+                },
+              ],
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "resp_voice_2",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "" }],
+              },
+            ],
+          }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-voice-1",
+        author: { user_openid: "USER_VOICE" },
+        content: "用语音跟我说早安",
+        timestamp: "2026-12-04T05:00:00+08:00",
+      },
+    });
+
+    await Bun.sleep(50);
+
+    expect(uploadedFiles.length).toBe(1);
+    const upload = uploadedFiles[0] as { file_type: number; file_name: string; srv_send_msg: boolean; file_data: string };
+    expect(upload.file_type).toBe(3);
+    expect(upload.file_name).toBe("voice.silk");
+    expect(upload.srv_send_msg).toBe(false);
+    expect(Buffer.from(upload.file_data, "base64").toString("ascii")).toContain("#!SILK_V3");
+
+    // Only the voice message was sent (no redundant empty-text fallback!)
+    expect(sentMessages.length).toBe(1);
+    expect(sentMessages[0]).toEqual({
+      msg_type: 7,
+      media: { file_info: "file-info-silk-1" },
+      msg_id: "msg-voice-1",
+      msg_seq: 1,
+    });
+
+    gateway.stop();
+  });
 });
