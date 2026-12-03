@@ -55,6 +55,7 @@ describe("buildInstructions", () => {
     expect(first).toContain("<available_skills>");
     expect(first).toContain("<description>News &amp; &lt;weather&gt;</description>");
     expect(first).toContain("Contents of ~/.mona/MEMORY.md:");
+    expect(first).toContain("~/.mona/notes/YYYY-MM-DD.md");
     expect(first.indexOf("MONA.md")).toBeLessThan(first.indexOf("<available_skills>"));
     expect(first.indexOf("<available_skills>")).toBeLessThan(first.indexOf("MEMORY.md"));
     expect(first.match(/<\/system-reminder>/gi)?.length).toBe(3);

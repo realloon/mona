@@ -1,4 +1,5 @@
 import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { registerC2CChatHandler } from "./bot.ts";
 import { loadConfig } from "./config.ts";
 import { DeepSeekClient } from "./deepseek/client.ts";
@@ -29,7 +30,7 @@ async function main(): Promise<void> {
   });
 
   const sessionStore = new SessionStore();
-  await mkdir(sessionStore.monaHome, { recursive: true });
+  await mkdir(join(sessionStore.monaHome, "notes"), { recursive: true });
 
   const gateway = new QQGateway({
     tokenManager,

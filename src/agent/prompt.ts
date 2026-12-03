@@ -40,7 +40,7 @@ export async function buildInstructions(
   const memoryBlock = await loadReminderBlock(
     monaHome,
     MEMORY_FILENAME,
-    "Self-maintained long-term memory from `~/.mona/MEMORY.md`. You may update this file with `write` or `patch` as you learn durable facts worth remembering across sessions.",
+    "Curated core long-term memory from `~/.mona/MEMORY.md`. Do not modify this file during ordinary conversation unless the user explicitly asks you to; record ongoing notes in `~/.mona/notes/YYYY-MM-DD.md` instead.",
   );
   if (memoryBlock) {
     blocks.push(memoryBlock);
