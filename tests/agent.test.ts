@@ -329,4 +329,67 @@ describe("runAgentTurn tool loop", () => {
       output: expect.stringContaining("Always greet cheerfully."),
     });
   });
+
+  test("invokes onText for intermediate tool-call rounds that also emit text", async () => {
+    const monaHome = await makeTempHome();
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u4");
+    const interimTexts: string[] = [];
+    let round = 0;
+
+    const fetchFn = (async () => {
+      round += 1;
+      if (round === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_i1",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "我先帮你记下来。" }],
+              },
+              {
+                type: "function_call",
+                call_id: "call_w",
+                name: "write",
+                arguments: JSON.stringify({ path: "note.txt", content: "ok" }),
+              },
+            ],
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "resp_i2",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "记好了！" }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "帮我记一下",
+      workspace: monaHome,
+      onText: (text) => {
+        interimTexts.push(text);
+      },
+      logger: silentLogger,
+    });
+
+    expect(interimTexts).toEqual(["我先帮你记下来。"]);
+    expect(result.text).toBe("记好了！");
+  });
 });

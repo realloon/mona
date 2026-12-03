@@ -31,6 +31,7 @@ export interface RunAgentTurnOptions {
   instructions?: string;
   tools?: readonly ToolDefinition[];
   speak?: SpeakToolContext;
+  onText?: (text: string) => void | Promise<void>;
   executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
   maxRounds?: number;
   logger: QQGatewayLogger;
@@ -56,6 +57,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     instructions,
     tools,
     speak,
+    onText,
     executeTool,
     maxRounds = DEFAULT_MAX_ROUNDS,
     logger,
@@ -146,6 +148,10 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
         lastResponse: response,
         hitMaxRounds: false,
       };
+    }
+
+    if (text && onText) {
+      await onText(text);
     }
 
     for (const call of calls) {

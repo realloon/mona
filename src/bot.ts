@@ -24,6 +24,7 @@ const EMPTY_MODEL_REPLY = "（模型未返回有效文本内容）";
 const MAX_ROUNDS_REPLY = "已达到单轮工具调用上限，请继续告诉我下一步。";
 const ERROR_FALLBACK_REPLY = "抱歉，请求模型时出了点问题，请稍后再试。";
 const NEW_SESSION_COMMAND = "/new";
+const MAX_PASSIVE_REPLIES = 5;
 
 export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => void {
   const {
@@ -87,6 +88,20 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
     let nextSeq = 1;
     let directMessagesSent = 0;
+    const deferredTexts: string[] = [];
+
+    const sendMarkdown = async (content: string, kind: "interim" | "final") => {
+      const seq = nextSeq++;
+      const sent = await apiClient.sendC2CMessage(openid, {
+        content,
+        msg_id: event.id,
+        msg_seq: seq,
+      });
+      directMessagesSent += 1;
+      logger.info(
+        `[bot] Sent ${kind} reply to ${openid} (replyId=${sent.id}, seq=${seq}, chars=${content.length})`,
+      );
+    };
 
     const speak: SpeakToolContext = {
       synthesizeSpeech: (text, voice, signal) =>
@@ -126,13 +141,25 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
         workspace,
         tools,
         speak,
+        onText: async (text) => {
+          if (nextSeq < MAX_PASSIVE_REPLIES) {
+            await sendMarkdown(text, "interim");
+          } else {
+            deferredTexts.push(text);
+          }
+        },
         executeTool,
         maxRounds,
         logger,
       });
 
+      const pendingParts = [...deferredTexts];
       if (result.text) {
-        replyContent = result.text;
+        pendingParts.push(result.text);
+      }
+
+      if (pendingParts.length > 0) {
+        replyContent = pendingParts.join("\n\n");
       } else if (result.hitMaxRounds) {
         replyContent = MAX_ROUNDS_REPLY;
       } else if (directMessagesSent === 0) {
@@ -140,22 +167,16 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       }
     } catch (err) {
       logger.error(`[bot] Agent turn failed for msgId=${event.id}`, err);
-      replyContent = ERROR_FALLBACK_REPLY;
+      replyContent =
+        deferredTexts.length > 0
+          ? [...deferredTexts, ERROR_FALLBACK_REPLY].join("\n\n")
+          : ERROR_FALLBACK_REPLY;
     }
 
     if (replyContent === null) {
       return;
     }
 
-    const seq = nextSeq++;
-    const sent = await apiClient.sendC2CMessage(openid, {
-      content: replyContent,
-      msg_id: event.id,
-      msg_seq: seq,
-    });
-
-    logger.info(
-      `[bot] Replied to ${openid} (replyId=${sent.id}, seq=${seq}, chars=${replyContent.length})`,
-    );
+    await sendMarkdown(replyContent, "final");
   });
 }

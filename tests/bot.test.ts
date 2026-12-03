@@ -449,4 +449,117 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     gateway.stop();
   });
+
+  test("sends interim tool-round text immediately and buffers beyond QQ 5-reply cap", async () => {
+    const sentMessages: Array<{
+      msg_type: number;
+      msg_id?: string;
+      msg_seq: number;
+      markdown?: { content: string };
+    }> = [];
+    let llmRound = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url.includes("/v2/users/USER_MULTI/messages")) {
+        sentMessages.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ id: `qq-multi-${sentMessages.length}`, timestamp: "2026-12-04T06:50:00Z" }),
+        );
+      }
+      if (url.endsWith("/responses")) {
+        llmRound += 1;
+        if (llmRound <= 5) {
+          return new Response(
+            JSON.stringify({
+              id: `resp_m_${llmRound}`,
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: `step-${llmRound}` }],
+                },
+                {
+                  type: "function_call",
+                  call_id: `call_m_${llmRound}`,
+                  name: "write",
+                  arguments: JSON.stringify({ path: `f${llmRound}.txt`, content: "ok" }),
+                },
+              ],
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "resp_m_6",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "step-6-final" }],
+              },
+            ],
+          }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-multi-1",
+        author: { user_openid: "USER_MULTI" },
+        content: "do 6 steps",
+        timestamp: "2026-12-04T06:50:00+08:00",
+      },
+    });
+
+    await Bun.sleep(60);
+
+    expect(sentMessages.length).toBe(5);
+    expect(sentMessages.map((m) => m.msg_seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(sentMessages.map((m) => m.markdown?.content)).toEqual([
+      "step-1",
+      "step-2",
+      "step-3",
+      "step-4",
+      "step-5\n\nstep-6-final",
+    ]);
+
+    gateway.stop();
+  });
 });
