@@ -2,12 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerC2CChatHandler } from "../src/bot.ts";
+import { registerC2CChatHandler, runScheduledJob } from "../src/bot.ts";
 import { DeepSeekClient } from "../src/deepseek/client.ts";
 import { QQTokenManager } from "../src/qq/auth.ts";
 import { QQApiClient } from "../src/qq/client.ts";
 import { QQGateway, type QQGatewayLogger, type WebSocketLike } from "../src/qq/gateway.ts";
 import { Intents, OpCode } from "../src/qq/types.ts";
+import { ScheduleStore } from "../src/schedule/store.ts";
 import { SessionStore } from "../src/session/store.ts";
 
 class MockWebSocket implements WebSocketLike {
@@ -698,6 +699,126 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     // Turn 2 preserves Turn 1's input_image verbatim as prefix
     expect(JSON.stringify(llmInputs[1]![0])).toBe(JSON.stringify(llmInputs[0]![0]));
     expect(qqReplies).toEqual(["这是一张截图。", "是的，就是刚才那张图。"]);
+
+    gateway.stop();
+  });
+
+  test("scheduled job runs in user's active session and sends active C2C message without msg_id", async () => {
+    const monaHome = await makeTempHome();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const llmInputs: unknown[][] = [];
+    let turn = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url.endsWith("/responses")) {
+        turn += 1;
+        const body = JSON.parse(String(init?.body)) as { input: unknown[] };
+        llmInputs.push(body.input);
+        return new Response(
+          JSON.stringify({
+            id: `resp_sch_${turn}`,
+            status: "completed",
+            output: [
+              {
+                id: `msg_sch_${turn}`,
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: turn === 1 ? "早安！今天天气不错。" : "记得带件外套哦。" }],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/v2/users/USER_SCH/messages")) {
+        sentPayloads.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ id: `qq-sch-${sentPayloads.length}`, timestamp: "2026-12-04T07:00:00Z" }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome });
+    const scheduleStore = new ScheduleStore({ monaHome });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const executorOptions = {
+      apiClient,
+      deepseek,
+      sessionStore,
+      scheduleStore,
+      workspace: monaHome,
+      logger: silentLogger,
+    };
+
+    registerC2CChatHandler({ ...executorOptions, gateway });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    const { job } = await scheduleStore.create({
+      openid: "USER_SCH",
+      cron: "0 7 * * *",
+      prompt: "跟用户道早安",
+    });
+
+    // Trigger scheduled job at 07:00 (active message: no msg_id, no msg_seq)
+    await runScheduledJob(executorOptions, job, new Date(2026, 11, 4, 7, 0));
+
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0]).toEqual({
+      msg_type: 2,
+      markdown: { content: "早安！今天天气不错。" },
+    });
+    expect(sentPayloads[0]!.msg_id).toBeUndefined();
+    expect(sentPayloads[0]!.msg_seq).toBeUndefined();
+
+    // User replies at 07:05 -> shares the exact same active session context!
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "msg-followup-1",
+        author: { user_openid: "USER_SCH" },
+        content: "冷吗？",
+        timestamp: "2026-12-04T07:05:00+08:00",
+      },
+    });
+    await Bun.sleep(30);
+
+    expect(llmInputs.length).toBe(2);
+    expect(llmInputs[1]!.length).toBe(3);
+    expect(JSON.stringify(llmInputs[1]![0])).toBe(JSON.stringify(llmInputs[0]![0]));
+    expect(sentPayloads[1]).toEqual({
+      msg_type: 2,
+      markdown: { content: "记得带件外套哦。" },
+      msg_id: "msg-followup-1",
+      msg_seq: 1,
+    });
 
     gateway.stop();
   });

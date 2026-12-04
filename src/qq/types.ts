@@ -86,7 +86,7 @@ export interface SendC2CMarkdownPayload {
     content: string;
   };
   msg_id?: string;
-  msg_seq: number;
+  msg_seq?: number;
   event_id?: string;
 }
 
@@ -117,7 +117,7 @@ export interface SendC2CMediaPayload {
     file_info: string;
   };
   msg_id?: string;
-  msg_seq: number;
+  msg_seq?: number;
   event_id?: string;
 }
 

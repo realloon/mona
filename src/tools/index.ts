@@ -1,6 +1,12 @@
 import type { Skill } from "../agent/skills.ts";
 import { executeFileTool, fileToolDefinitions } from "./file.ts";
 import { executeRunTool, RUN_TOOL_NAME, runToolDefinition } from "./run.ts";
+import {
+  executeScheduleTool,
+  SCHEDULE_TOOL_NAME,
+  scheduleToolDefinition,
+  type ScheduleToolContext,
+} from "./schedule.ts";
 import { executeSkillTool, SKILL_TOOL_NAME, skillToolDefinition } from "./skill.ts";
 import {
   executeSpeakTool,
@@ -10,6 +16,7 @@ import {
 } from "./speak.ts";
 import type { ToolCall, ToolDefinition } from "./types.ts";
 
+export type { ScheduleToolContext } from "./schedule.ts";
 export type { SpeakToolContext } from "./speak.ts";
 export type {
   BuiltInToolDefinition,
@@ -21,6 +28,7 @@ export type {
 export interface ExecuteToolOptions {
   signal?: AbortSignal;
   speak?: SpeakToolContext;
+  schedule?: ScheduleToolContext;
   skills?: readonly Skill[];
 }
 
@@ -32,6 +40,7 @@ export function createDefaultTools(): ToolDefinition[] {
     skillToolDefinition,
     ...fileToolDefinitions,
     speakToolDefinition,
+    scheduleToolDefinition,
   ];
 }
 
@@ -49,6 +58,9 @@ export async function executeToolCall(
     }
     if (call.name === SPEAK_TOOL_NAME) {
       return await executeSpeakTool(call, options?.speak, options?.signal);
+    }
+    if (call.name === SCHEDULE_TOOL_NAME) {
+      return await executeScheduleTool(call, options?.schedule);
     }
     return await executeFileTool(call, workspace);
   } catch (err) {

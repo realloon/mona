@@ -69,8 +69,11 @@ export class QQApiClient {
     const payload: SendC2CMarkdownPayload = {
       msg_type: 2,
       markdown: { content: params.content },
-      msg_seq: params.msg_seq ?? 1,
-      ...(params.msg_id !== undefined ? { msg_id: params.msg_id } : {}),
+      ...(params.msg_id !== undefined
+        ? { msg_id: params.msg_id, msg_seq: params.msg_seq ?? 1 }
+        : params.msg_seq !== undefined
+          ? { msg_seq: params.msg_seq }
+          : {}),
       ...(params.event_id !== undefined ? { event_id: params.event_id } : {}),
     };
 
@@ -103,8 +106,11 @@ export class QQApiClient {
     const payload: SendC2CMediaPayload = {
       msg_type: 7,
       media: { file_info: params.file_info },
-      msg_seq: params.msg_seq ?? 1,
-      ...(params.msg_id !== undefined ? { msg_id: params.msg_id } : {}),
+      ...(params.msg_id !== undefined
+        ? { msg_id: params.msg_id, msg_seq: params.msg_seq ?? 1 }
+        : params.msg_seq !== undefined
+          ? { msg_seq: params.msg_seq }
+          : {}),
       ...(params.event_id !== undefined ? { event_id: params.event_id } : {}),
     };
 

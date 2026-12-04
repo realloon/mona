@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { registerC2CChatHandler } from "./bot.ts";
+import { registerC2CChatHandler, runScheduledJob } from "./bot.ts";
 import { loadConfig } from "./config.ts";
 import { DeepSeekClient } from "./deepseek/client.ts";
 import { createLogger } from "./logger.ts";
@@ -8,6 +8,8 @@ import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
 import { QQGateway } from "./qq/gateway.ts";
 import { Intents } from "./qq/types.ts";
+import { CronScheduler } from "./schedule/scheduler.ts";
+import { ScheduleStore } from "./schedule/store.ts";
 import { SessionStore } from "./session/store.ts";
 import { createDefaultTools } from "./tools/index.ts";
 
@@ -31,6 +33,7 @@ async function main(): Promise<void> {
 
   const sessionStore = new SessionStore();
   await mkdir(join(sessionStore.monaHome, "notes"), { recursive: true });
+  const scheduleStore = new ScheduleStore({ monaHome: sessionStore.monaHome });
 
   const gateway = new QQGateway({
     tokenManager,
@@ -39,17 +42,29 @@ async function main(): Promise<void> {
     logger,
   });
 
-  registerC2CChatHandler({
-    gateway,
+  const executorOptions = {
     apiClient,
     deepseek,
     sessionStore,
+    scheduleStore,
     workspace: sessionStore.monaHome,
     logger,
+  };
+
+  registerC2CChatHandler({
+    ...executorOptions,
+    gateway,
+  });
+
+  const scheduler = new CronScheduler({
+    store: scheduleStore,
+    logger,
+    onTrigger: (job, triggeredAt) => runScheduledJob(executorOptions, job, triggeredAt),
   });
 
   const shutdown = (signal: string) => {
     logger.info(`[main] Received ${signal}, shutting down...`);
+    scheduler.stop();
     gateway.stop();
   };
 
@@ -59,6 +74,7 @@ async function main(): Promise<void> {
   logger.info(
     `[main] Starting Mona QQ Bot (model=${config.deepseek.model}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
   );
+  scheduler.start();
   await gateway.start();
 }
 

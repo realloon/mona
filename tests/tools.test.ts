@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe("tools", () => {
-  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, skill, read, write, patch, speak", () => {
+  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, skill, read, write, patch, speak, schedule", () => {
     const tools = createDefaultTools();
     expect(tools.slice(0, 2)).toEqual([
       { type: "deepseek_web_search" },
@@ -30,7 +30,7 @@ describe("tools", () => {
     const names = tools
       .filter((t) => t.type === "function")
       .map((t) => t.name);
-    expect(names).toEqual(["run", "skill", "read", "write", "patch", "speak"]);
+    expect(names).toEqual(["run", "skill", "read", "write", "patch", "speak", "schedule"]);
   });
 
   test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {

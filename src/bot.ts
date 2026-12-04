@@ -4,19 +4,30 @@ import type { ResponseInputContentPart } from "./deepseek/types.ts";
 import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
 import type { C2CAttachment, C2CMessageCreateEvent } from "./qq/types.ts";
+import { formatLocalDateTime } from "./schedule/cron.ts";
+import type { ScheduleJob, ScheduleStore } from "./schedule/store.ts";
 import type { SessionStore } from "./session/store.ts";
-import type { SpeakToolContext, ToolCall, ToolDefinition } from "./tools/index.ts";
+import type {
+  ScheduleToolContext,
+  SpeakToolContext,
+  ToolCall,
+  ToolDefinition,
+} from "./tools/index.ts";
 
-export interface RegisterC2CChatOptions {
-  gateway: QQGateway;
+export interface C2CExecutorOptions {
   apiClient: QQApiClient;
   deepseek: DeepSeekClient;
   sessionStore: SessionStore;
+  scheduleStore?: ScheduleStore;
   workspace?: string;
   tools?: readonly ToolDefinition[];
   executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
   maxRounds?: number;
   logger: QQGatewayLogger;
+}
+
+export interface RegisterC2CChatOptions extends C2CExecutorOptions {
+  gateway: QQGateway;
   maxSeenIds?: number;
   fetchFn?: typeof fetch;
 }
@@ -70,16 +81,162 @@ function parseImageAttachment(attachment: C2CAttachment): NormalizedImageAttachm
   };
 }
 
+export async function runC2CAgentTurn(
+  options: C2CExecutorOptions & {
+    openid: string;
+    userContent: ResponseInputContentPart[];
+    msgId?: string;
+  },
+): Promise<void> {
+  const {
+    apiClient,
+    deepseek,
+    sessionStore,
+    scheduleStore,
+    workspace = sessionStore.monaHome,
+    tools,
+    executeTool,
+    maxRounds,
+    logger,
+    openid,
+    userContent,
+    msgId,
+  } = options;
+
+  const isPassive = msgId !== undefined;
+  const chatKey = `c2c:${openid}`;
+  const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
+
+  let nextSeq = 1;
+  let directMessagesSent = 0;
+  const deferredTexts: string[] = [];
+
+  const sendMarkdown = async (content: string, kind: "interim" | "final") => {
+    const seq = isPassive ? nextSeq++ : undefined;
+    const sent = await apiClient.sendC2CMessage(openid, {
+      content,
+      ...(msgId !== undefined ? { msg_id: msgId, msg_seq: seq } : {}),
+    });
+    directMessagesSent += 1;
+    logger.info(
+      `[bot] Sent ${kind} reply to ${openid} (replyId=${sent.id}, mode=${isPassive ? `passive#${seq}` : "active"}, chars=${content.length})`,
+    );
+  };
+
+  const speak: SpeakToolContext = {
+    synthesizeSpeech: (text, voice, signal) =>
+      deepseek.synthesizeSpeech(
+        { text, voice_id: voice, format: "pcm", filter_markdown: true },
+        { signal },
+      ),
+    sendVoice: async (silkData, durationMs) => {
+      const uploaded = await apiClient.uploadC2CMedia(openid, {
+        file_type: 3,
+        file_name: "voice.silk",
+        file_data: Buffer.from(silkData).toString("base64"),
+        srv_send_msg: false,
+      });
+      const seq = isPassive ? nextSeq++ : undefined;
+      const sent = await apiClient.sendC2CMediaMessage(openid, {
+        file_info: uploaded.file_info,
+        ...(msgId !== undefined ? { msg_id: msgId, msg_seq: seq } : {}),
+      });
+      directMessagesSent += 1;
+      logger.info(
+        `[bot] Sent voice to ${openid} (replyId=${sent.id}, mode=${isPassive ? `passive#${seq}` : "active"}, duration=${(durationMs / 1000).toFixed(1)}s, bytes=${silkData.byteLength})`,
+      );
+    },
+  };
+
+  const schedule: ScheduleToolContext | undefined = scheduleStore
+    ? {
+        create: (params) =>
+          params.cron !== undefined
+            ? scheduleStore.create({ openid, cron: params.cron, prompt: params.prompt })
+            : scheduleStore.create({
+                openid,
+                delaySeconds: params.delaySeconds,
+                prompt: params.prompt,
+              }),
+        list: () => scheduleStore.list(openid),
+        delete: (id) => scheduleStore.delete(id, openid),
+      }
+    : undefined;
+
+  let replyContent: string | null = null;
+
+  try {
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userContent,
+      qqMsgId: msgId,
+      workspace,
+      tools,
+      speak,
+      schedule,
+      onText: async (text) => {
+        if (!isPassive || nextSeq < MAX_PASSIVE_REPLIES) {
+          await sendMarkdown(text, "interim");
+        } else {
+          deferredTexts.push(text);
+        }
+      },
+      executeTool,
+      maxRounds,
+      logger,
+    });
+
+    const pendingParts = [...deferredTexts];
+    if (result.text) {
+      pendingParts.push(result.text);
+    }
+
+    if (pendingParts.length > 0) {
+      replyContent = pendingParts.join("\n\n");
+    } else if (result.hitMaxRounds && isPassive) {
+      replyContent = MAX_ROUNDS_REPLY;
+    } else if (directMessagesSent === 0 && isPassive) {
+      replyContent = EMPTY_MODEL_REPLY;
+    }
+  } catch (err) {
+    logger.error(`[bot] Agent turn failed for openid=${openid} (msgId=${msgId ?? "active"})`, err);
+    if (!isPassive) {
+      return;
+    }
+    replyContent =
+      deferredTexts.length > 0
+        ? [...deferredTexts, ERROR_FALLBACK_REPLY].join("\n\n")
+        : ERROR_FALLBACK_REPLY;
+  }
+
+  if (replyContent === null) {
+    return;
+  }
+
+  await sendMarkdown(replyContent, "final");
+}
+
+export async function runScheduledJob(
+  options: C2CExecutorOptions,
+  job: ScheduleJob,
+  triggeredAt: Date,
+): Promise<void> {
+  const triggerText = `[Scheduled task ${job.id} triggered at ${formatLocalDateTime(triggeredAt)}]\n${job.prompt}`;
+  await runC2CAgentTurn({
+    ...options,
+    openid: job.openid,
+    userContent: [{ type: "input_text", text: triggerText }],
+  });
+}
+
 export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => void {
   const {
     gateway,
     apiClient,
     deepseek,
     sessionStore,
-    workspace = sessionStore.monaHome,
-    tools,
-    executeTool,
-    maxRounds,
     logger,
     maxSeenIds = 1000,
     fetchFn = fetch,
@@ -180,98 +337,11 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       }
     }
 
-    const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
-    let nextSeq = 1;
-    let directMessagesSent = 0;
-    const deferredTexts: string[] = [];
-
-    const sendMarkdown = async (content: string, kind: "interim" | "final") => {
-      const seq = nextSeq++;
-      const sent = await apiClient.sendC2CMessage(openid, {
-        content,
-        msg_id: event.id,
-        msg_seq: seq,
-      });
-      directMessagesSent += 1;
-      logger.info(
-        `[bot] Sent ${kind} reply to ${openid} (replyId=${sent.id}, seq=${seq}, chars=${content.length})`,
-      );
-    };
-
-    const speak: SpeakToolContext = {
-      synthesizeSpeech: (text, voice, signal) =>
-        deepseek.synthesizeSpeech(
-          { text, voice_id: voice, format: "pcm", filter_markdown: true },
-          { signal },
-        ),
-      sendVoice: async (silkData, durationMs) => {
-        const uploaded = await apiClient.uploadC2CMedia(openid, {
-          file_type: 3,
-          file_name: "voice.silk",
-          file_data: Buffer.from(silkData).toString("base64"),
-          srv_send_msg: false,
-        });
-        const seq = nextSeq++;
-        const sent = await apiClient.sendC2CMediaMessage(openid, {
-          file_info: uploaded.file_info,
-          msg_id: event.id,
-          msg_seq: seq,
-        });
-        directMessagesSent += 1;
-        logger.info(
-          `[bot] Sent voice to ${openid} (replyId=${sent.id}, seq=${seq}, duration=${(durationMs / 1000).toFixed(1)}s, bytes=${silkData.byteLength})`,
-        );
-      },
-    };
-
-    let replyContent: string | null = null;
-
-    try {
-      const result = await runAgentTurn({
-        deepseek,
-        sessionStore,
-        sessionId,
-        userContent,
-        qqMsgId: event.id,
-        workspace,
-        tools,
-        speak,
-        onText: async (text) => {
-          if (nextSeq < MAX_PASSIVE_REPLIES) {
-            await sendMarkdown(text, "interim");
-          } else {
-            deferredTexts.push(text);
-          }
-        },
-        executeTool,
-        maxRounds,
-        logger,
-      });
-
-      const pendingParts = [...deferredTexts];
-      if (result.text) {
-        pendingParts.push(result.text);
-      }
-
-      if (pendingParts.length > 0) {
-        replyContent = pendingParts.join("\n\n");
-      } else if (result.hitMaxRounds) {
-        replyContent = MAX_ROUNDS_REPLY;
-      } else if (directMessagesSent === 0) {
-        replyContent = EMPTY_MODEL_REPLY;
-      }
-    } catch (err) {
-      logger.error(`[bot] Agent turn failed for msgId=${event.id}`, err);
-      replyContent =
-        deferredTexts.length > 0
-          ? [...deferredTexts, ERROR_FALLBACK_REPLY].join("\n\n")
-          : ERROR_FALLBACK_REPLY;
-    }
-
-    if (replyContent === null) {
-      return;
-    }
-
-    await sendMarkdown(replyContent, "final");
+    await runC2CAgentTurn({
+      ...options,
+      openid,
+      userContent,
+      msgId: event.id,
+    });
   });
 }
