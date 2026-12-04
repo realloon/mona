@@ -30,7 +30,7 @@ const shellSpec = resolveShell();
 export const runToolDefinition: FunctionToolDefinition = {
   type: "function",
   name: RUN_TOOL_NAME,
-  description: `Run a shell command using ${shellSpec.dialect}.`,
+  description: `Run a shell command non-interactively using ${shellSpec.dialect} (avoid prompts, disable pagers, and do not leave processes hanging). Appends [exit code N]; check it and investigate failures.`,
   parameters: {
     type: "object",
     properties: {

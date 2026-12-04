@@ -16,7 +16,8 @@ export interface SpeakToolContext {
 export const speakToolDefinition: FunctionToolDefinition = {
   type: "function",
   name: SPEAK_TOOL_NAME,
-  description: "Synthesize speech and send a voice message directly to the user in QQ.",
+  description:
+    "Synthesize speech and send a voice message directly to the user in QQ. Do not repeat the same spoken text verbatim in your text reply unless extra visual details (such as links, lists, or code) are needed.",
   parameters: {
     type: "object",
     properties: {

@@ -57,7 +57,8 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
   {
     type: "function",
     name: READ_NAME,
-    description: "Read a file.",
+    description:
+      "Read a file. Returns numbered lines; when truncated, reports [truncated; next offset: N] so you can continue from that offset.",
     parameters: {
       type: "object",
       properties: {
