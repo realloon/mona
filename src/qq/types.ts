@@ -129,3 +129,48 @@ export interface SendC2CMessageResponse {
 export interface GatewayUrlResponse {
   url: string;
 }
+
+export type PanelScope = "c2c" | "group" | "channel" | "dm";
+export type PanelTargetType = "all" | "specific";
+
+export interface PanelItem {
+  type: "command" | "link";
+  name: string;
+  desc?: string;
+  only_admin?: boolean;
+  link?: string;
+}
+
+export interface PanelConfig {
+  items: PanelItem[];
+  remark?: string;
+  version?: number;
+}
+
+export interface PanelRecord {
+  panel_id: string;
+  scope: PanelScope;
+  target_type: PanelTargetType;
+  panel: PanelConfig;
+  version?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ListPanelsResponse {
+  records?: PanelRecord[];
+  next_cursor?: string;
+  is_end?: boolean;
+}
+
+export interface CreatePanelRequest {
+  scope: PanelScope;
+  target_type: PanelTargetType;
+  panel: PanelConfig;
+  user_openids?: string[];
+  group_openids?: string[];
+}
+
+export interface UpdatePanelRequest {
+  panel: PanelConfig;
+}

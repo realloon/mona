@@ -7,6 +7,7 @@ import { createLogger } from "./logger.ts";
 import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
 import { QQGateway } from "./qq/gateway.ts";
+import { syncC2CCommandPanel } from "./qq/panel.ts";
 import { Intents } from "./qq/types.ts";
 import { CronScheduler } from "./schedule/scheduler.ts";
 import { ScheduleStore } from "./schedule/store.ts";
@@ -74,6 +75,11 @@ async function main(): Promise<void> {
   logger.info(
     `[main] Starting Mona QQ Bot (model=${config.deepseek.model}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
   );
+  try {
+    await syncC2CCommandPanel(apiClient, logger);
+  } catch (err) {
+    logger.warn("[main] Failed to sync C2C command panel (continuing startup)", err);
+  }
   scheduler.start();
   await gateway.start();
 }

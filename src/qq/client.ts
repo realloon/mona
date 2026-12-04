@@ -1,11 +1,16 @@
 import type { QQTokenManager } from "./auth.ts";
 import type {
+  CreatePanelRequest,
   GatewayUrlResponse,
+  ListPanelsResponse,
+  PanelRecord,
+  PanelScope,
   SendC2CMarkdownPayload,
   SendC2CMediaPayload,
   SendC2CMediaRequest,
   SendC2CMessageRequest,
   SendC2CMessageResponse,
+  UpdatePanelRequest,
   UploadC2CMediaRequest,
   UploadC2CMediaResponse,
 } from "./types.ts";
@@ -121,8 +126,28 @@ export class QQApiClient {
     );
   }
 
+  async listPanels(scope: PanelScope, limit = 20): Promise<PanelRecord[]> {
+    const res = await this.request<ListPanelsResponse>(
+      "GET",
+      `/v2/panels?scope=${encodeURIComponent(scope)}&limit=${limit}`,
+    );
+    return Array.isArray(res?.records) ? res.records : [];
+  }
+
+  async createPanel(params: CreatePanelRequest): Promise<PanelRecord> {
+    return this.request<PanelRecord>("POST", "/v2/panels", params);
+  }
+
+  async updatePanel(panelId: string, params: UpdatePanelRequest): Promise<PanelRecord> {
+    return this.request<PanelRecord>(
+      "PUT",
+      `/v2/panels/${encodeURIComponent(panelId)}`,
+      params,
+    );
+  }
+
   private async request<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT",
     path: string,
     body?: unknown,
     retried = false,
