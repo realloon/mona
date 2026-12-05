@@ -392,4 +392,91 @@ describe("runAgentTurn tool loop", () => {
     expect(interimTexts).toEqual(["我先帮你记下来。"]);
     expect(result.text).toBe("记好了！");
   });
+
+  test("uploads local image on read tool call and feeds input_image back in function_call_output", async () => {
+    const monaHome = await makeTempHome();
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x22]);
+    await writeFile(join(monaHome, "desktop.png"), pngBytes);
+
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u5");
+    const capturedInputs: unknown[][] = [];
+    let responseRound = 0;
+    let uploadCalls = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://api.deepseek.com/files") {
+        uploadCalls += 1;
+        return new Response(
+          JSON.stringify({
+            id: "file-api-local-img-1",
+            object: "file",
+            filename: "desktop.png",
+            purpose: "user_data",
+          }),
+        );
+      }
+
+      responseRound += 1;
+      const body = JSON.parse(String(init?.body)) as { input: unknown[] };
+      capturedInputs.push(body.input);
+
+      if (responseRound === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_rimg_1",
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_read_img",
+                name: "read",
+                arguments: JSON.stringify({ path: "desktop.png" }),
+              },
+            ],
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "resp_rimg_2",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "我看到这张桌面截图了。" }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "帮我看看 desktop.png 里是什么",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(uploadCalls).toBe(1);
+    expect(result.text).toBe("我看到这张桌面截图了。");
+    expect(capturedInputs[1]![2]).toEqual({
+      type: "function_call_output",
+      call_id: "call_read_img",
+      output: [
+        { type: "input_text", text: "Image file: desktop.png (image/png, 9 B)" },
+        { type: "input_image", file_id: "file-api-local-img-1" },
+      ],
+    });
+
+    // Persisted in session JSONL with lightweight file_id
+    const persisted = await sessionStore.loadInputItems(sessionId);
+    expect(JSON.stringify(persisted[2])).toBe(JSON.stringify(capturedInputs[1]![2]));
+  });
 });

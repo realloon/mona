@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import {
   optionalPositiveInteger,
   parseObject,
   rejectUnknownProperties,
   requiredString,
 } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import { detectImageFormat, formatBytes } from "./image.ts";
+import type { FunctionToolDefinition, ToolCall, ToolOutput } from "./types.ts";
 
 const READ_NAME = "read";
 const WRITE_NAME = "write";
@@ -16,7 +17,17 @@ const PATCH_NAME = "patch";
 const MAX_READ_LINES = 2_000;
 const MAX_READ_LINE_LENGTH = 2_000;
 const MAX_READ_BYTES = 50 * 1024;
+const MAX_READ_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_WRITE_BYTES = 4 * 1024 * 1024;
+const VISION_IMAGE_EXTS = new Set(["png", "jpg", "gif", "webp"]);
+
+export interface FileToolContext {
+  uploadImage?: (params: {
+    data: Uint8Array;
+    filename: string;
+    contentType: string;
+  }) => Promise<string>;
+}
 
 const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -58,7 +69,7 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
     type: "function",
     name: READ_NAME,
     description:
-      "Read a file. Returns numbered lines; when truncated, reports [truncated; next offset: N] so you can continue from that offset.",
+      "Read a text file or local image (png/jpg/gif/webp). Text files return numbered lines and report [truncated; next offset: N] when truncated; images are loaded directly for visual inspection.",
     parameters: {
       type: "object",
       properties: {
@@ -111,10 +122,14 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
   },
 ];
 
-export async function executeFileTool(call: ToolCall, workspace: string): Promise<string> {
+export async function executeFileTool(
+  call: ToolCall,
+  workspace: string,
+  context?: FileToolContext,
+): Promise<ToolOutput> {
   switch (call.name) {
     case READ_NAME:
-      return readTextFile(call.arguments, workspace);
+      return readFileOrImage(call.arguments, workspace, context);
     case WRITE_NAME:
       return writeTextFile(call.arguments, workspace);
     case PATCH_NAME:
@@ -124,7 +139,11 @@ export async function executeFileTool(call: ToolCall, workspace: string): Promis
   }
 }
 
-async function readTextFile(argumentsJson: string, workspace: string): Promise<string> {
+async function readFileOrImage(
+  argumentsJson: string,
+  workspace: string,
+  context?: FileToolContext,
+): Promise<ToolOutput> {
   const root = parseObject(argumentsJson, READ_NAME);
   rejectUnknownProperties(root, READ_NAME, ["path", "offset", "limit"]);
   const pathText = requiredString(root, READ_NAME, "path");
@@ -134,6 +153,33 @@ async function readTextFile(argumentsJson: string, workspace: string): Promise<s
 
   await ensureRegularFile(fullPath, READ_NAME);
   const rawBytes = await readFile(fullPath);
+
+  const detectedImage = detectImageFormat(rawBytes);
+  if (detectedImage && VISION_IMAGE_EXTS.has(detectedImage.ext)) {
+    if (!context?.uploadImage) {
+      throw new Error(`${READ_NAME} image inspection is unavailable in this environment`);
+    }
+    if (rawBytes.byteLength > MAX_READ_IMAGE_BYTES) {
+      throw new Error(`${READ_NAME} image exceeds 64 MiB limit (${rawBytes.byteLength} bytes)`);
+    }
+    const rawName = basename(fullPath);
+    const filename = extname(rawName) ? rawName : `${rawName}.${detectedImage.ext}`;
+    const fileId = await context.uploadImage({
+      data: rawBytes,
+      filename,
+      contentType: detectedImage.mime,
+    });
+    return [
+      {
+        type: "input_text",
+        text: `Image file: ${displayPath(fullPath, workspace)} (${detectedImage.mime}, ${formatBytes(rawBytes.byteLength)})`,
+      },
+      {
+        type: "input_image",
+        file_id: fileId,
+      },
+    ];
+  }
 
   if (rawBytes.includes(0)) {
     throw new Error(`${READ_NAME} cannot read binary file: ${fullPath}`);

@@ -9,6 +9,7 @@ import type {
   ResponseInputItem,
   ResponseInputMessage,
   ResponseObject,
+  ToolOutput,
 } from "../deepseek/types.ts";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import type { SessionStore } from "../session/store.ts";
@@ -38,7 +39,7 @@ export interface RunAgentTurnOptions {
   sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
   onText?: (text: string) => void | Promise<void>;
-  executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
+  executeTool?: (call: ToolCall, workspace: string) => Promise<ToolOutput>;
   maxRounds?: number;
   logger: QQGatewayLogger;
 }
@@ -83,8 +84,23 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
   }
 
   const skills = await listSkills(workspace);
+  const uploadImage = async (params: {
+    data: Uint8Array;
+    filename: string;
+    contentType: string;
+  }) => {
+    const uploaded = await deepseek.uploadFile({
+      ...params,
+      purpose: "user_data",
+    });
+    logger.info(
+      `[agent] Uploaded local image ${params.filename} -> ${uploaded.id} (${params.data.byteLength} bytes)`,
+    );
+    return uploaded.id;
+  };
   const runTool =
-    executeTool ?? ((call, dir) => executeToolCall(call, dir, { speak, sendImage, schedule, skills }));
+    executeTool ??
+    ((call, dir) => executeToolCall(call, dir, { speak, sendImage, schedule, uploadImage, skills }));
   const resolvedInstructions =
     instructions ?? (await buildInstructions(workspace, { skills }));
   const history = await sessionStore.loadInputItems(sessionId);

@@ -20,10 +20,12 @@ export interface ResponseFunctionCallItem {
   status?: string;
 }
 
+export type ToolOutput = string | ResponseInputContentPart[];
+
 export interface ResponseFunctionCallOutputItem {
   type: "function_call_output";
   call_id: string;
-  output: string;
+  output: ToolOutput;
 }
 
 export type ResponseInputItem =

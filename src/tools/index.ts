@@ -1,5 +1,5 @@
 import type { Skill } from "../agent/skills.ts";
-import { executeFileTool, fileToolDefinitions } from "./file.ts";
+import { executeFileTool, fileToolDefinitions, type FileToolContext } from "./file.ts";
 import {
   executeSendImageTool,
   SEND_IMAGE_TOOL_NAME,
@@ -20,8 +20,9 @@ import {
   speakToolDefinition,
   type SpeakToolContext,
 } from "./speak.ts";
-import type { ToolCall, ToolDefinition } from "./types.ts";
+import type { ToolCall, ToolDefinition, ToolOutput } from "./types.ts";
 
+export type { FileToolContext } from "./file.ts";
 export type { SendImageSource, SendImageToolContext } from "./image.ts";
 export type { ScheduleToolContext } from "./schedule.ts";
 export type { SpeakToolContext } from "./speak.ts";
@@ -30,6 +31,7 @@ export type {
   FunctionToolDefinition,
   ToolCall,
   ToolDefinition,
+  ToolOutput,
 } from "./types.ts";
 
 export interface ExecuteToolOptions {
@@ -37,6 +39,7 @@ export interface ExecuteToolOptions {
   speak?: SpeakToolContext;
   sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
+  uploadImage?: FileToolContext["uploadImage"];
   skills?: readonly Skill[];
 }
 
@@ -57,7 +60,7 @@ export async function executeToolCall(
   call: ToolCall,
   workspace: string,
   options?: ExecuteToolOptions,
-): Promise<string> {
+): Promise<ToolOutput> {
   try {
     if (call.name === RUN_TOOL_NAME) {
       return await executeRunTool(call, workspace, { signal: options?.signal });
@@ -74,7 +77,7 @@ export async function executeToolCall(
     if (call.name === SCHEDULE_TOOL_NAME) {
       return await executeScheduleTool(call, options?.schedule);
     }
-    return await executeFileTool(call, workspace);
+    return await executeFileTool(call, workspace, { uploadImage: options?.uploadImage });
   } catch (err) {
     if (options?.signal?.aborted) {
       throw err;

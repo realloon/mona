@@ -95,21 +95,26 @@ export async function executeSendImageTool(
   }
 
   const data = new Uint8Array(await readFile(fullPath));
-  const detectedExt = detectImageExtension(data);
-  if (!detectedExt) {
+  const detected = detectImageFormat(data);
+  if (!detected) {
     throw new Error(
       `send_image file is not a supported image (png, jpg, gif, webp, bmp): ${fullPath}`,
     );
   }
 
   const rawName = basename(fullPath);
-  const filename = extname(rawName) ? rawName : `${rawName}.${detectedExt}`;
+  const filename = extname(rawName) ? rawName : `${rawName}.${detected.ext}`;
 
   await context.sendImage({ kind: "data", data, filename });
   return `Sent image ${displayPath(fullPath, workspace)} (${formatBytes(data.byteLength)})`;
 }
 
-function detectImageExtension(bytes: Uint8Array): string | null {
+export interface DetectedImageFormat {
+  ext: "png" | "jpg" | "gif" | "webp" | "bmp";
+  mime: string;
+}
+
+export function detectImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     bytes.length >= 8 &&
@@ -122,12 +127,12 @@ function detectImageExtension(bytes: Uint8Array): string | null {
     bytes[6] === 0x1a &&
     bytes[7] === 0x0a
   ) {
-    return "png";
+    return { ext: "png", mime: "image/png" };
   }
 
   // JPEG: FF D8 FF
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "jpg";
+    return { ext: "jpg", mime: "image/jpeg" };
   }
 
   // GIF: GIF87a / GIF89a
@@ -140,7 +145,7 @@ function detectImageExtension(bytes: Uint8Array): string | null {
     (bytes[4] === 0x37 || bytes[4] === 0x39) &&
     bytes[5] === 0x61
   ) {
-    return "gif";
+    return { ext: "gif", mime: "image/gif" };
   }
 
   // WebP: RIFF....WEBP
@@ -155,12 +160,12 @@ function detectImageExtension(bytes: Uint8Array): string | null {
     bytes[10] === 0x42 &&
     bytes[11] === 0x50
   ) {
-    return "webp";
+    return { ext: "webp", mime: "image/webp" };
   }
 
   // BMP: BM
   if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
-    return "bmp";
+    return { ext: "bmp", mime: "image/bmp" };
   }
 
   return null;
@@ -174,7 +179,7 @@ function displayPath(fullPath: string, workspace: string): string {
   return fullPath;
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;

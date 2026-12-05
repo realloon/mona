@@ -74,6 +74,26 @@ describe("tools", () => {
       ws,
     );
     expect(binRes).toContain("error: read cannot read binary file");
+
+    // Local image returns multimodal input_image output via uploadImage
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11]);
+    await writeFile(join(ws, "preview.png"), pngBytes);
+    let uploadedMime = "";
+    const imgRes = await executeToolCall(
+      { callId: "c6", name: "read", arguments: JSON.stringify({ path: "preview.png" }) },
+      ws,
+      {
+        uploadImage: async ({ contentType }) => {
+          uploadedMime = contentType;
+          return "file-api-read-1";
+        },
+      },
+    );
+    expect(uploadedMime).toBe("image/png");
+    expect(imgRes).toEqual([
+      { type: "input_text", text: "Image file: preview.png (image/png, 9 B)" },
+      { type: "input_image", file_id: "file-api-read-1" },
+    ]);
   });
 
   test("patch supports add, update with anchor & CRLF preservation, delete, and pre-write validation", async () => {

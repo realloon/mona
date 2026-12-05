@@ -1,6 +1,6 @@
 import { runAgentTurn } from "./agent/runner.ts";
 import type { DeepSeekClient } from "./deepseek/client.ts";
-import type { ResponseInputContentPart } from "./deepseek/types.ts";
+import type { ResponseInputContentPart, ToolOutput } from "./deepseek/types.ts";
 import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
 import type { C2CAttachment, C2CMessageCreateEvent } from "./qq/types.ts";
@@ -22,7 +22,7 @@ export interface C2CExecutorOptions {
   scheduleStore?: ScheduleStore;
   workspace?: string;
   tools?: readonly ToolDefinition[];
-  executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
+  executeTool?: (call: ToolCall, workspace: string) => Promise<ToolOutput>;
   maxRounds?: number;
   logger: QQGatewayLogger;
 }

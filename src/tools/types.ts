@@ -1,3 +1,7 @@
+import type { ToolOutput } from "../deepseek/types.ts";
+
+export type { ToolOutput };
+
 export interface FunctionToolDefinition {
   type: "function";
   name: string;
