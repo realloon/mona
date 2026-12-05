@@ -16,6 +16,7 @@ import type { SessionRecord } from "../session/types.ts";
 import {
   executeToolCall,
   type ScheduleToolContext,
+  type SendImageToolContext,
   type SpeakToolContext,
   type ToolCall,
   type ToolDefinition,
@@ -34,6 +35,7 @@ export interface RunAgentTurnOptions {
   instructions?: string;
   tools?: readonly ToolDefinition[];
   speak?: SpeakToolContext;
+  sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
   onText?: (text: string) => void | Promise<void>;
   executeTool?: (call: ToolCall, workspace: string) => Promise<string>;
@@ -62,6 +64,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     instructions,
     tools,
     speak,
+    sendImage,
     schedule,
     onText,
     executeTool,
@@ -81,7 +84,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
 
   const skills = await listSkills(workspace);
   const runTool =
-    executeTool ?? ((call, dir) => executeToolCall(call, dir, { speak, schedule, skills }));
+    executeTool ?? ((call, dir) => executeToolCall(call, dir, { speak, sendImage, schedule, skills }));
   const resolvedInstructions =
     instructions ?? (await buildInstructions(workspace, { skills }));
   const history = await sessionStore.loadInputItems(sessionId);

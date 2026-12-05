@@ -90,12 +90,18 @@ export interface SendC2CMarkdownPayload {
   event_id?: string;
 }
 
-export interface UploadC2CMediaRequest {
-  file_type: 1 | 2 | 3 | 4;
-  file_data: string;
-  srv_send_msg: false;
-  file_name?: string;
-}
+export type UploadC2CMediaRequest =
+  | {
+      file_type: 1 | 2 | 3 | 4;
+      file_data: string;
+      srv_send_msg: false;
+      file_name?: string;
+    }
+  | {
+      file_type: 1 | 2 | 3 | 4;
+      url: string;
+      srv_send_msg: false;
+    };
 
 export interface UploadC2CMediaResponse {
   file_uuid: string;

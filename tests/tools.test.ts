@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe("tools", () => {
-  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, skill, read, write, patch, speak, schedule", () => {
+  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, skill, read, write, patch, speak, send_image, schedule", () => {
     const tools = createDefaultTools();
     expect(tools.slice(0, 2)).toEqual([
       { type: "deepseek_web_search" },
@@ -30,7 +30,7 @@ describe("tools", () => {
     const names = tools
       .filter((t) => t.type === "function")
       .map((t) => t.name);
-    expect(names).toEqual(["run", "skill", "read", "write", "patch", "speak", "schedule"]);
+    expect(names).toEqual(["run", "skill", "read", "write", "patch", "speak", "send_image", "schedule"]);
   });
 
   test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {
@@ -201,5 +201,72 @@ describe("tools", () => {
       },
     );
     expect(invalidVoice).toBe("error: speak field 'voice' must be 'stella' or 'tide'");
+  });
+
+  test("send_image validates local files and URLs and dispatches both sources", async () => {
+    const ws = await makeWorkspace();
+    const sent: unknown[] = [];
+    const sendImageCtx = {
+      sendImage: async (source: unknown) => {
+        sent.push(source);
+      },
+    };
+
+    // Local PNG without extension -> inferred .png via magic bytes
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    await writeFile(join(ws, "shot"), pngBytes);
+
+    const localRes = await executeToolCall(
+      { callId: "img1", name: "send_image", arguments: JSON.stringify({ path: "shot" }) },
+      ws,
+      { sendImage: sendImageCtx },
+    );
+    expect(localRes).toBe("Sent image shot (9 B)");
+    expect(sent[0]).toEqual({ kind: "data", data: pngBytes, filename: "shot.png" });
+
+    // Public URL
+    const urlRes = await executeToolCall(
+      {
+        callId: "img2",
+        name: "send_image",
+        arguments: JSON.stringify({ url: "https://example.com/cat.jpg" }),
+      },
+      ws,
+      { sendImage: sendImageCtx },
+    );
+    expect(urlRes).toBe("Sent image from https://example.com/cat.jpg");
+    expect(sent[1]).toEqual({ kind: "url", url: "https://example.com/cat.jpg" });
+
+    // Reject non-image file
+    await writeFile(join(ws, "fake.png"), "not actually a png", "utf8");
+    const fakeRes = await executeToolCall(
+      { callId: "img3", name: "send_image", arguments: JSON.stringify({ path: "fake.png" }) },
+      ws,
+      { sendImage: sendImageCtx },
+    );
+    expect(fakeRes).toContain("error: send_image file is not a supported image");
+
+    // Reject mutual exclusion & invalid scheme
+    const bothRes = await executeToolCall(
+      {
+        callId: "img4",
+        name: "send_image",
+        arguments: JSON.stringify({ path: "shot", url: "https://example.com/a.png" }),
+      },
+      ws,
+      { sendImage: sendImageCtx },
+    );
+    expect(bothRes).toBe("error: send_image accepts either 'path' or 'url', not both");
+
+    const badSchemeRes = await executeToolCall(
+      {
+        callId: "img5",
+        name: "send_image",
+        arguments: JSON.stringify({ url: "file:///etc/passwd" }),
+      },
+      ws,
+      { sendImage: sendImageCtx },
+    );
+    expect(badSchemeRes).toBe("error: send_image field 'url' must use http or https");
   });
 });

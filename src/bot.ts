@@ -9,6 +9,7 @@ import type { ScheduleJob, ScheduleStore } from "./schedule/store.ts";
 import type { SessionStore } from "./session/store.ts";
 import type {
   ScheduleToolContext,
+  SendImageToolContext,
   SpeakToolContext,
   ToolCall,
   ToolDefinition,
@@ -148,6 +149,33 @@ export async function runC2CAgentTurn(
     },
   };
 
+  const sendImage: SendImageToolContext = {
+    sendImage: async (source) => {
+      const uploaded =
+        source.kind === "data"
+          ? await apiClient.uploadC2CMedia(openid, {
+              file_type: 1,
+              file_name: source.filename,
+              file_data: Buffer.from(source.data).toString("base64"),
+              srv_send_msg: false,
+            })
+          : await apiClient.uploadC2CMedia(openid, {
+              file_type: 1,
+              url: source.url,
+              srv_send_msg: false,
+            });
+      const seq = isPassive ? nextSeq++ : undefined;
+      const sent = await apiClient.sendC2CMediaMessage(openid, {
+        file_info: uploaded.file_info,
+        ...(msgId !== undefined ? { msg_id: msgId, msg_seq: seq } : {}),
+      });
+      directMessagesSent += 1;
+      logger.info(
+        `[bot] Sent image to ${openid} (replyId=${sent.id}, mode=${isPassive ? `passive#${seq}` : "active"}, source=${source.kind === "data" ? `${source.filename} (${source.data.byteLength}B)` : source.url})`,
+      );
+    },
+  };
+
   const schedule: ScheduleToolContext | undefined = scheduleStore
     ? {
         create: (params) =>
@@ -175,6 +203,7 @@ export async function runC2CAgentTurn(
       workspace,
       tools,
       speak,
+      sendImage,
       schedule,
       onText: async (text) => {
         if (!isPassive || nextSeq < MAX_PASSIVE_REPLIES) {

@@ -1,5 +1,11 @@
 import type { Skill } from "../agent/skills.ts";
 import { executeFileTool, fileToolDefinitions } from "./file.ts";
+import {
+  executeSendImageTool,
+  SEND_IMAGE_TOOL_NAME,
+  sendImageToolDefinition,
+  type SendImageToolContext,
+} from "./image.ts";
 import { executeRunTool, RUN_TOOL_NAME, runToolDefinition } from "./run.ts";
 import {
   executeScheduleTool,
@@ -16,6 +22,7 @@ import {
 } from "./speak.ts";
 import type { ToolCall, ToolDefinition } from "./types.ts";
 
+export type { SendImageSource, SendImageToolContext } from "./image.ts";
 export type { ScheduleToolContext } from "./schedule.ts";
 export type { SpeakToolContext } from "./speak.ts";
 export type {
@@ -28,6 +35,7 @@ export type {
 export interface ExecuteToolOptions {
   signal?: AbortSignal;
   speak?: SpeakToolContext;
+  sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
   skills?: readonly Skill[];
 }
@@ -40,6 +48,7 @@ export function createDefaultTools(): ToolDefinition[] {
     skillToolDefinition,
     ...fileToolDefinitions,
     speakToolDefinition,
+    sendImageToolDefinition,
     scheduleToolDefinition,
   ];
 }
@@ -58,6 +67,9 @@ export async function executeToolCall(
     }
     if (call.name === SPEAK_TOOL_NAME) {
       return await executeSpeakTool(call, options?.speak, options?.signal);
+    }
+    if (call.name === SEND_IMAGE_TOOL_NAME) {
+      return await executeSendImageTool(call, workspace, options?.sendImage);
     }
     if (call.name === SCHEDULE_TOOL_NAME) {
       return await executeScheduleTool(call, options?.schedule);
