@@ -4,6 +4,7 @@ import { registerC2CChatHandler, runScheduledJob } from "./bot.ts";
 import { loadConfig } from "./config.ts";
 import { DeepSeekClient } from "./deepseek/client.ts";
 import { createLogger } from "./logger.ts";
+import { MemoryConsolidationScheduler } from "./memory/scheduler.ts";
 import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
 import { QQGateway } from "./qq/gateway.ts";
@@ -63,8 +64,15 @@ async function main(): Promise<void> {
     onTrigger: (job, triggeredAt) => runScheduledJob(executorOptions, job, triggeredAt),
   });
 
+  const memoryScheduler = new MemoryConsolidationScheduler({
+    deepseek,
+    monaHome: sessionStore.monaHome,
+    logger,
+  });
+
   const shutdown = (signal: string) => {
     logger.info(`[main] Received ${signal}, shutting down...`);
+    memoryScheduler.stop();
     scheduler.stop();
     gateway.stop();
   };
@@ -81,6 +89,7 @@ async function main(): Promise<void> {
     logger.warn("[main] Failed to sync C2C command panel (continuing startup)", err);
   }
   scheduler.start();
+  memoryScheduler.start();
   await gateway.start();
 }
 

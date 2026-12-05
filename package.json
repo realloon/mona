@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun run src/index.ts",
+    "consolidate": "bun run src/consolidate.ts",
     "typecheck": "bun x tsc",
     "test": "bun test"
   },

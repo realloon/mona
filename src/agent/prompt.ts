@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { listUnconsolidatedNotes, type DailyNote } from "../memory/notes.ts";
 import type { Skill } from "./skills.ts";
 
 const MONA_FILENAME = "MONA.md";
@@ -46,6 +47,12 @@ export async function buildInstructions(
     blocks.push(memoryBlock);
   }
 
+  const unconsolidatedNotes = await listUnconsolidatedNotes(monaHome);
+  const notesBlock = buildUnconsolidatedNotesBlock(unconsolidatedNotes);
+  if (notesBlock) {
+    blocks.push(notesBlock);
+  }
+
   return blocks.join("\n\n");
 }
 
@@ -73,6 +80,25 @@ function buildSkillsBlock(skills: readonly Skill[]): string | null {
   lines.push("</available_skills>");
   lines.push("</system-reminder>");
   return lines.join("\n");
+}
+
+function buildUnconsolidatedNotesBlock(notes: readonly DailyNote[]): string | null {
+  if (notes.length === 0) {
+    return null;
+  }
+
+  const sections = notes.map((note) => {
+    const sanitized = note.content.replaceAll(/<\/system-reminder>/gi, "&lt;/system-reminder&gt;");
+    return `## ~/.mona/notes/${note.filename}\n\n${sanitized}`;
+  });
+
+  return [
+    "<system-reminder>",
+    "Recent unconsolidated daily notes from `~/.mona/notes/`. These are dated snapshots not yet folded into `MEMORY.md`.",
+    "",
+    sections.join("\n\n"),
+    "</system-reminder>",
+  ].join("\n");
 }
 
 async function loadReminderBlock(
