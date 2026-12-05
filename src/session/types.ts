@@ -11,7 +11,7 @@ export interface SessionHeaderRecord {
 export interface SessionItemRecord {
   type: "item";
   ts: string;
-  source: "user" | "assistant" | "tool";
+  source: "user" | "assistant" | "tool" | "time";
   item: ResponseInputItem;
   qqMsgId?: string;
   responseId?: string;

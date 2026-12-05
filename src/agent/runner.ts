@@ -24,6 +24,7 @@ import {
 } from "../tools/index.ts";
 import { buildInstructions } from "./prompt.ts";
 import { listSkills } from "./skills.ts";
+import { buildTimeContextText } from "./time.ts";
 
 export interface RunAgentTurnOptions {
   deepseek: DeepSeekClient;
@@ -41,6 +42,8 @@ export interface RunAgentTurnOptions {
   onText?: (text: string) => void | Promise<void>;
   executeTool?: (call: ToolCall, workspace: string) => Promise<ToolOutput>;
   maxRounds?: number;
+  now?: () => Date;
+  timeZone?: string;
   logger: QQGatewayLogger;
 }
 
@@ -70,6 +73,8 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     onText,
     executeTool,
     maxRounds = DEFAULT_MAX_ROUNDS,
+    now = () => new Date(),
+    timeZone,
     logger,
   } = options;
 
@@ -103,14 +108,21 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     ((call, dir) => executeToolCall(call, dir, { speak, sendImage, schedule, uploadImage, skills }));
   const resolvedInstructions =
     instructions ?? (await buildInstructions(workspace, { skills }));
-  const history = await sessionStore.loadInputItems(sessionId);
+  const { items: history, lastMessageAt } = await sessionStore.loadSessionHistory(sessionId);
+  const turnTime = now();
+  const userTs = turnTime.toISOString();
+
   const userItem: ResponseInputMessage = {
     type: "message",
     role: "user",
     content: contentParts,
   };
-  const input: ResponseInputItem[] = [...history, userItem];
-  const userTs = new Date().toISOString();
+  const timeItem: ResponseInputMessage = {
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: buildTimeContextText(turnTime, lastMessageAt, timeZone) }],
+  };
+  const input: ResponseInputItem[] = [...history, userItem, timeItem];
 
   let userPersisted = false;
 
@@ -132,7 +144,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
       `[agent] Round ${round} completed in ${elapsedMs}ms (session=${sessionId}, id=${response.id}, in=${usage?.input_tokens ?? "?"}, cached=${cached}, out=${usage?.output_tokens ?? "?"}, calls=${calls.length})`,
     );
 
-    const assistantTs = new Date().toISOString();
+    const assistantTs = now().toISOString();
     const assistantItems: ResponseInputItem[] =
       Array.isArray(response.output) && response.output.length > 0
         ? response.output
@@ -148,13 +160,21 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
 
     const records: SessionRecord[] = [];
     if (!userPersisted) {
-      records.push({
-        type: "item",
-        ts: userTs,
-        source: "user",
-        qqMsgId,
-        item: userItem,
-      });
+      records.push(
+        {
+          type: "item",
+          ts: userTs,
+          source: "user",
+          qqMsgId,
+          item: userItem,
+        },
+        {
+          type: "item",
+          ts: userTs,
+          source: "time",
+          item: timeItem,
+        },
+      );
       userPersisted = true;
     }
 

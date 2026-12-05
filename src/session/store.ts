@@ -58,25 +58,37 @@ export class SessionStore {
   }
 
   async loadInputItems(sessionId: string): Promise<ResponseInputItem[]> {
+    const { items } = await this.loadSessionHistory(sessionId);
+    return items;
+  }
+
+  async loadSessionHistory(
+    sessionId: string,
+  ): Promise<{ items: ResponseInputItem[]; lastMessageAt: Date | null }> {
     let raw: string;
     try {
       raw = await readFile(this.getSessionPath(sessionId), "utf8");
     } catch (err) {
-      if (isNotFoundError(err)) return [];
+      if (isNotFoundError(err)) return { items: [], lastMessageAt: null };
       throw err;
     }
 
     const items: ResponseInputItem[] = [];
+    let lastTs: string | null = null;
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const record = JSON.parse(trimmed) as SessionRecord;
       if (record.type === "item") {
         items.push(record.item);
+        lastTs = record.ts;
       }
     }
 
-    return items;
+    const parsedDate = lastTs ? new Date(lastTs) : null;
+    const lastMessageAt =
+      parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate : null;
+    return { items, lastMessageAt };
   }
 
   async appendRecords(sessionId: string, records: SessionRecord[]): Promise<void> {

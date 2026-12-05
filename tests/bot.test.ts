@@ -217,11 +217,11 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const turn2Input = llmRequestBodies[1]!.input;
     const turn3Input = llmRequestBodies[2]!.input;
 
-    expect(turn1Input.length).toBe(1);
-    expect(turn2Input.length).toBe(3);
-    // Byte-identical prefix check: Turn 2 item[0] === Turn 1 item[0]
-    expect(JSON.stringify(turn2Input[0])).toBe(JSON.stringify(turn1Input[0]));
-    expect(turn2Input[1]).toEqual({
+    expect(turn1Input.length).toBe(2);
+    expect(turn2Input.length).toBe(5);
+    // Byte-identical prefix check: Turn 2 [user1, time1] === Turn 1 [user1, time1]
+    expect(JSON.stringify(turn2Input.slice(0, 2))).toBe(JSON.stringify(turn1Input));
+    expect(turn2Input[2]).toEqual({
       id: "msg_out_1",
       type: "message",
       role: "assistant",
@@ -229,14 +229,13 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       content: [{ type: "output_text", text: "reply-1" }],
     });
 
-    // After /new, Turn 3 starts clean
-    expect(turn3Input).toEqual([
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "fresh start" }],
-      },
-    ]);
+    // After /new, Turn 3 starts clean with [user3, time3]
+    expect(turn3Input.length).toBe(2);
+    expect(turn3Input[0]).toEqual({
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: "fresh start" }],
+    });
 
     for (const reply of qqReplies) {
       expect(reply.msg_type).toBe(2);
@@ -689,15 +688,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     expect(downloadedUrls).toEqual(["https://multimedia.nt.qq.com.cn/shot.png"]);
     expect(llmInputs.length).toBe(2);
-    expect(llmInputs[0]).toEqual([
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_image", file_id: "file-api-pic-1" }],
-      },
-    ]);
-    // Turn 2 preserves Turn 1's input_image verbatim as prefix
-    expect(JSON.stringify(llmInputs[1]![0])).toBe(JSON.stringify(llmInputs[0]![0]));
+    expect(llmInputs[0]!.length).toBe(2);
+    expect(llmInputs[0]![0]).toEqual({
+      type: "message",
+      role: "user",
+      content: [{ type: "input_image", file_id: "file-api-pic-1" }],
+    });
+    // Turn 2 preserves Turn 1's [input_image, time] verbatim as prefix
+    expect(JSON.stringify(llmInputs[1]!.slice(0, 2))).toBe(JSON.stringify(llmInputs[0]!));
     expect(qqReplies).toEqual(["这是一张截图。", "是的，就是刚才那张图。"]);
 
     gateway.stop();
@@ -811,8 +809,8 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     await Bun.sleep(30);
 
     expect(llmInputs.length).toBe(2);
-    expect(llmInputs[1]!.length).toBe(3);
-    expect(JSON.stringify(llmInputs[1]![0])).toBe(JSON.stringify(llmInputs[0]![0]));
+    expect(llmInputs[1]!.length).toBe(5);
+    expect(JSON.stringify(llmInputs[1]!.slice(0, 2))).toBe(JSON.stringify(llmInputs[0]!));
     expect(sentPayloads[1]).toEqual({
       msg_type: 2,
       markdown: { content: "记得带件外套哦。" },

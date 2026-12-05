@@ -87,6 +87,7 @@ export async function runC2CAgentTurn(
     openid: string;
     userContent: ResponseInputContentPart[];
     msgId?: string;
+    now?: () => Date;
   },
 ): Promise<void> {
   const {
@@ -102,6 +103,7 @@ export async function runC2CAgentTurn(
     openid,
     userContent,
     msgId,
+    now,
   } = options;
 
   const isPassive = msgId !== undefined;
@@ -214,6 +216,7 @@ export async function runC2CAgentTurn(
       },
       executeTool,
       maxRounds,
+      now,
       logger,
     });
 
@@ -257,6 +260,7 @@ export async function runScheduledJob(
     ...options,
     openid: job.openid,
     userContent: [{ type: "input_text", text: triggerText }],
+    now: () => triggeredAt,
   });
 }
 

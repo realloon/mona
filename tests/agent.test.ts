@@ -163,13 +163,16 @@ describe("runAgentTurn tool loop", () => {
     expect(JSON.stringify(req2.slice(0, req1.length))).toBe(JSON.stringify(req1));
     expect(JSON.stringify(req3.slice(0, req2.length))).toBe(JSON.stringify(req2));
 
-    // Verify tool outputs fed back to model
-    expect(req2[2]).toEqual({
+    // Verify tool outputs fed back to model (no extra time item injected on tool-loop rounds 2..3)
+    expect(req1.length).toBe(2);
+    expect(req2.length).toBe(4);
+    expect(req3.length).toBe(6);
+    expect(req2[3]).toEqual({
       type: "function_call_output",
       call_id: "call_write_1",
       output: "Created memo.txt",
     });
-    expect(req3[4]).toEqual({
+    expect(req3[5]).toEqual({
       type: "function_call_output",
       call_id: "call_read_1",
       output: "1: hello from tool",
@@ -177,7 +180,7 @@ describe("runAgentTurn tool loop", () => {
 
     // Persisted session JSONL replays byte-identically for next user turn
     const persisted = await sessionStore.loadInputItems(sessionId);
-    expect(persisted.length).toBe(6);
+    expect(persisted.length).toBe(7);
     expect(JSON.stringify(persisted.slice(0, req3.length))).toBe(JSON.stringify(req3));
   });
 
@@ -323,7 +326,7 @@ describe("runAgentTurn tool loop", () => {
     expect(result.text).toBe("早上好！");
     expect(capturedBodies[0]!.instructions).toContain("<available_skills>");
     expect(capturedBodies[0]!.instructions).toContain("<name>morning-brief</name>");
-    expect(capturedBodies[1]!.input[2]).toEqual({
+    expect(capturedBodies[1]!.input[3]).toEqual({
       type: "function_call_output",
       call_id: "call_skill_1",
       output: expect.stringContaining("Always greet cheerfully."),
@@ -466,7 +469,7 @@ describe("runAgentTurn tool loop", () => {
 
     expect(uploadCalls).toBe(1);
     expect(result.text).toBe("我看到这张桌面截图了。");
-    expect(capturedInputs[1]![2]).toEqual({
+    expect(capturedInputs[1]![3]).toEqual({
       type: "function_call_output",
       call_id: "call_read_img",
       output: [
@@ -477,6 +480,77 @@ describe("runAgentTurn tool loop", () => {
 
     // Persisted in session JSONL with lightweight file_id
     const persisted = await sessionStore.loadInputItems(sessionId);
-    expect(JSON.stringify(persisted[2])).toBe(JSON.stringify(capturedInputs[1]![2]));
+    expect(JSON.stringify(persisted[3])).toBe(JSON.stringify(capturedInputs[1]![3]));
+  });
+
+  test("appends standalone time message after user input and computes elapsed time across turns", async () => {
+    const monaHome = await makeTempHome();
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u6");
+    const capturedInputs: Array<Array<{ role?: string; content?: Array<{ text?: string }> }>> = [];
+
+    let currentNow = new Date(2026, 11, 6, 3, 0, 0);
+    let turn = 0;
+
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      turn += 1;
+      const body = JSON.parse(String(init?.body)) as {
+        input: Array<{ role?: string; content?: Array<{ text?: string }> }>;
+      };
+      capturedInputs.push(body.input);
+
+      return new Response(
+        JSON.stringify({
+          id: `resp_time_${turn}`,
+          status: "completed",
+          output: [
+            {
+              id: `msg_time_${turn}`,
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              content: [{ type: "output_text", text: `ok-${turn}` }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+
+    // Turn 1 at 03:00:00 -> no elapsed line
+    await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "第一句",
+      workspace: monaHome,
+      now: () => currentNow,
+      timeZone: "Asia/Shanghai",
+      logger: silentLogger,
+    });
+
+    // Turn 2 at 03:15:22 -> elapsed 15m 22s, byte-identical prefix
+    currentNow = new Date(2026, 11, 6, 3, 15, 22);
+    await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "第二句",
+      workspace: monaHome,
+      now: () => currentNow,
+      timeZone: "Asia/Shanghai",
+      logger: silentLogger,
+    });
+
+    const t1Time = capturedInputs[0]![1]!.content![0]!.text!;
+    expect(t1Time).toContain("Current time: 2026-12-06T03:00:00");
+    expect(t1Time).toContain("[Asia/Shanghai] (Sun)");
+    expect(t1Time).not.toContain("Elapsed");
+
+    const t2Time = capturedInputs[1]![4]!.content![0]!.text!;
+    expect(t2Time).toContain("Current time: 2026-12-06T03:15:22");
+    expect(t2Time).toContain("Elapsed since previous message: 15m 22s");
+    expect(JSON.stringify(capturedInputs[1]!.slice(0, 2))).toBe(JSON.stringify(capturedInputs[0]!));
   });
 });
