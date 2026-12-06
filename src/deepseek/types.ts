@@ -142,3 +142,33 @@ export interface UploadedFileObject {
   filename?: string;
   purpose?: string;
 }
+
+export interface WebSearchRequest {
+  query: string;
+  count?: number;
+  ori_question?: string;
+  need_content?: boolean;
+}
+
+export interface WebSearchResultItem {
+  url: string;
+  title?: string;
+  snippet?: string;
+  summary?: string;
+  content?: string;
+  date?: string | null;
+  rerank_score?: number;
+}
+
+export interface WebSearchResponse {
+  results: WebSearchResultItem[];
+}
+
+export interface WebFetchRequest {
+  url: string;
+}
+
+export interface WebFetchResponse {
+  content: string;
+  title?: string;
+}

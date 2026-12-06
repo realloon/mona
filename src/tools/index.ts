@@ -20,14 +20,23 @@ import {
   speakToolDefinition,
   type SpeakToolContext,
 } from "./speak.ts";
+import {
+  executeWebFetchTool,
+  executeWebSearchTool,
+  WEB_FETCH_TOOL_NAME,
+  WEB_SEARCH_TOOL_NAME,
+  webFetchToolDefinition,
+  webSearchToolDefinition,
+  type WebToolContext,
+} from "./web.ts";
 import type { ToolCall, ToolDefinition, ToolOutput } from "./types.ts";
 
 export type { FileToolContext } from "./file.ts";
 export type { SendImageSource, SendImageToolContext } from "./image.ts";
 export type { ScheduleToolContext } from "./schedule.ts";
 export type { SpeakToolContext } from "./speak.ts";
+export type { WebToolContext } from "./web.ts";
 export type {
-  BuiltInToolDefinition,
   FunctionToolDefinition,
   ToolCall,
   ToolDefinition,
@@ -39,14 +48,15 @@ export interface ExecuteToolOptions {
   speak?: SpeakToolContext;
   sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
+  web?: WebToolContext;
   uploadImage?: FileToolContext["uploadImage"];
   skills?: readonly Skill[];
 }
 
 export function createDefaultTools(): ToolDefinition[] {
   return [
-    { type: "deepseek_web_search" },
-    { type: "deepseek_read_url" },
+    webSearchToolDefinition,
+    webFetchToolDefinition,
     runToolDefinition,
     skillToolDefinition,
     ...fileToolDefinitions,
@@ -62,6 +72,12 @@ export async function executeToolCall(
   options?: ExecuteToolOptions,
 ): Promise<ToolOutput> {
   try {
+    if (call.name === WEB_SEARCH_TOOL_NAME) {
+      return await executeWebSearchTool(call, options?.web, options?.signal);
+    }
+    if (call.name === WEB_FETCH_TOOL_NAME) {
+      return await executeWebFetchTool(call, options?.web, options?.signal);
+    }
     if (call.name === RUN_TOOL_NAME) {
       return await executeRunTool(call, workspace, { signal: options?.signal });
     }

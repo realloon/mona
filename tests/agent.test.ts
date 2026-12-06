@@ -553,4 +553,111 @@ describe("runAgentTurn tool loop", () => {
     expect(t2Time).toContain("Elapsed since previous message: 15m 22s");
     expect(JSON.stringify(capturedInputs[1]!.slice(0, 2))).toBe(JSON.stringify(capturedInputs[0]!));
   });
+
+  test("executes web_search and web_fetch end-to-end via DeepSeek Search/Fetch APIs", async () => {
+    const monaHome = await makeTempHome();
+    const sessionStore = new SessionStore({ monaHome });
+    const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u7");
+    let responseRound = 0;
+    const capturedToolOutputs: string[] = [];
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://api.deepseek.com/v1/tools/search") {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                url: "https://docs.example.com/news",
+                title: "Latest News",
+                snippet: "Quick snippet",
+                summary: "Detailed summary from DeepSeek Search",
+                date: "2026-12-07",
+              },
+            ],
+          }),
+        );
+      }
+      if (url === "https://api.deepseek.com/v1/tools/fetch") {
+        return new Response(
+          JSON.stringify({
+            title: "Latest News",
+            content: "Full article markdown body.",
+          }),
+        );
+      }
+
+      const body = JSON.parse(String(init?.body)) as {
+        input: Array<{ type?: string; output?: string }>;
+      };
+      for (const item of body.input) {
+        if (item.type === "function_call_output" && typeof item.output === "string") {
+          capturedToolOutputs.push(item.output);
+        }
+      }
+
+      responseRound += 1;
+      if (responseRound === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_web_1",
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_search_1",
+                name: "web_search",
+                arguments: JSON.stringify({ queries: ["latest news"] }),
+              },
+            ],
+          }),
+        );
+      }
+      if (responseRound === 2) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_web_2",
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_fetch_1",
+                name: "web_fetch",
+                arguments: JSON.stringify({ url: "https://docs.example.com/news" }),
+              },
+            ],
+          }),
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "resp_web_3",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "查到了完整正文。" }],
+            },
+          ],
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const result = await runAgentTurn({
+      deepseek,
+      sessionStore,
+      sessionId,
+      userText: "帮我查一下最新新闻",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(result.text).toBe("查到了完整正文。");
+    expect(result.rounds).toBe(3);
+    expect(capturedToolOutputs.some((o) => o.includes("Detailed summary from DeepSeek Search"))).toBe(true);
+    expect(capturedToolOutputs.some((o) => o.includes("Full article markdown body."))).toBe(true);
+  });
 });

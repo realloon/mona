@@ -9,11 +9,7 @@ export interface FunctionToolDefinition {
   parameters: Record<string, unknown>;
 }
 
-export type BuiltInToolDefinition =
-  | { type: "deepseek_web_search" }
-  | { type: "deepseek_read_url" };
-
-export type ToolDefinition = FunctionToolDefinition | BuiltInToolDefinition;
+export type ToolDefinition = FunctionToolDefinition;
 
 export interface ToolCall {
   callId: string;

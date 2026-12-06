@@ -103,9 +103,22 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     );
     return uploaded.id;
   };
+  const originalQuestion = contentParts
+    .filter((part): part is { type: "input_text"; text: string } => part.type === "input_text")
+    .map((part) => part.text)
+    .join(" ")
+    .trim();
+  const web = {
+    searchWeb: (params: Parameters<DeepSeekClient["searchWeb"]>[0], signal?: AbortSignal) =>
+      deepseek.searchWeb(params, { signal }),
+    fetchWeb: (params: Parameters<DeepSeekClient["fetchWeb"]>[0], signal?: AbortSignal) =>
+      deepseek.fetchWeb(params, { signal }),
+    ...(originalQuestion ? { originalQuestion } : {}),
+  };
   const runTool =
     executeTool ??
-    ((call, dir) => executeToolCall(call, dir, { speak, sendImage, schedule, uploadImage, skills }));
+    ((call, dir) =>
+      executeToolCall(call, dir, { speak, sendImage, schedule, web, uploadImage, skills }));
   const resolvedInstructions =
     instructions ?? (await buildInstructions(workspace, { skills }));
   const { items: history, lastMessageAt } = await sessionStore.loadSessionHistory(sessionId);

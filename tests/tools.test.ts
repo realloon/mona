@@ -21,16 +21,22 @@ afterEach(async () => {
 });
 
 describe("tools", () => {
-  test("createDefaultTools includes deepseek_web_search, deepseek_read_url, run, skill, read, write, patch, speak, send_image, schedule", () => {
+  test("createDefaultTools includes web_search, web_fetch, run, skill, read, write, patch, speak, send_image, schedule", () => {
     const tools = createDefaultTools();
-    expect(tools.slice(0, 2)).toEqual([
-      { type: "deepseek_web_search" },
-      { type: "deepseek_read_url" },
+    expect(tools.every((t) => t.type === "function")).toBe(true);
+    const names = tools.map((t) => t.name);
+    expect(names).toEqual([
+      "web_search",
+      "web_fetch",
+      "run",
+      "skill",
+      "read",
+      "write",
+      "patch",
+      "speak",
+      "send_image",
+      "schedule",
     ]);
-    const names = tools
-      .filter((t) => t.type === "function")
-      .map((t) => t.name);
-    expect(names).toEqual(["run", "skill", "read", "write", "patch", "speak", "send_image", "schedule"]);
   });
 
   test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {
@@ -288,5 +294,88 @@ describe("tools", () => {
       { sendImage: sendImageCtx },
     );
     expect(badSchemeRes).toBe("error: send_image field 'url' must use http or https");
+  });
+
+  test("web_search merges multi-query results round-robin with dedupe and validates args", async () => {
+    const ws = await makeWorkspace();
+    const seenQueries: Array<{ query: string; ori_question?: string; count?: number }> = [];
+
+    const webCtx = {
+      originalQuestion: "帮我查一下   DeepSeek  最新消息",
+      searchWeb: async (params: { query: string; count?: number; ori_question?: string }) => {
+        seenQueries.push(params);
+        if (params.query === "q1") {
+          return {
+            results: [
+              { url: "https://a.test/1", title: "A1", snippet: "s1", summary: "Summary A1", date: "2026-12-01" },
+              { url: "https://shared.test/x", title: "Shared", snippet: "s2", date: null },
+            ],
+          };
+        }
+        return {
+          results: [
+            { url: "https://b.test/1", title: "B1", snippet: "Snippet B1", date: "2026-12-02" },
+            { url: "https://shared.test/x", title: "Shared Dup", snippet: "dup", date: null },
+            { url: "https://b.test/2", title: "B2", snippet: "Snippet B2", date: null },
+          ],
+        };
+      },
+      fetchWeb: async (params: { url: string }) => ({
+        title: "Fetched Title",
+        content: `Body from ${params.url}`,
+      }),
+    };
+
+    const output = await executeToolCall(
+      {
+        callId: "ws1",
+        name: "web_search",
+        arguments: JSON.stringify({ queries: ["q1", "q2", "q1"], count: 3 }),
+      },
+      ws,
+      { web: webCtx },
+    );
+
+    expect(seenQueries).toHaveLength(2);
+    expect(seenQueries[0]?.ori_question).toBe("帮我查一下 DeepSeek 最新消息");
+    expect(output).toContain("- [A1](https://a.test/1) — Summary A1 (2026-12-01)");
+    expect(output).toContain("- [B1](https://b.test/1) — Snippet B1 (2026-12-02)");
+    expect(output).toContain("- [Shared](https://shared.test/x) — s2");
+    expect(output).not.toContain("Shared Dup");
+    expect(output).not.toContain("https://b.test/2");
+    expect(output).toContain("Showing the first 3 sources");
+
+    const fetchOutput = await executeToolCall(
+      {
+        callId: "wf1",
+        name: "web_fetch",
+        arguments: JSON.stringify({ url: "https://a.test/1" }),
+      },
+      ws,
+      { web: webCtx },
+    );
+    expect(fetchOutput).toBe("# Fetched Title\nURL: https://a.test/1\n\nBody from https://a.test/1");
+
+    const badFetch = await executeToolCall(
+      {
+        callId: "wf2",
+        name: "web_fetch",
+        arguments: JSON.stringify({ url: "file:///etc/passwd" }),
+      },
+      ws,
+      { web: webCtx },
+    );
+    expect(badFetch).toBe("error: web_fetch only supports http:// and https:// URLs");
+
+    const tooManyQueries = await executeToolCall(
+      {
+        callId: "ws2",
+        name: "web_search",
+        arguments: JSON.stringify({ queries: ["1", "2", "3", "4", "5", "6"] }),
+      },
+      ws,
+      { web: webCtx },
+    );
+    expect(tooManyQueries).toBe("error: web_search accepts at most 5 queries per call");
   });
 });

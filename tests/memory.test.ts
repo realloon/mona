@@ -99,7 +99,14 @@ describe("memory consolidation", () => {
 
     const deepseek = new DeepSeekClient({
       apiKey: "sk-test",
-      defaultTools: [{ type: "deepseek_web_search" }],
+      defaultTools: [
+        {
+          type: "function",
+          name: "dummy",
+          description: "dummy",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
       fetchFn,
     });
 
