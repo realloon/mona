@@ -1,4 +1,10 @@
 import type { QQTokenManager } from "./auth.ts";
+import type { QQGatewayLogger } from "./gateway.ts";
+import {
+  DEFAULT_QQ_RETRY_DELAYS_MS,
+  DEFAULT_QQ_TIMEOUT_MS,
+  fetchWithRetry,
+} from "./http.ts";
 import type {
   CreatePanelRequest,
   GatewayUrlResponse,
@@ -17,6 +23,9 @@ import type {
 
 export interface QQApiClientOptions {
   tokenManager: QQTokenManager;
+  timeoutMs?: number;
+  retryDelaysMs?: readonly number[];
+  logger?: Pick<QQGatewayLogger, "warn">;
   fetchFn?: typeof fetch;
 }
 
@@ -52,10 +61,16 @@ export class QQApiError extends Error {
 
 export class QQApiClient {
   private readonly tokenManager: QQTokenManager;
+  private readonly timeoutMs: number;
+  private readonly retryDelaysMs: readonly number[];
+  private readonly logger?: Pick<QQGatewayLogger, "warn">;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: QQApiClientOptions) {
     this.tokenManager = options.tokenManager;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_QQ_TIMEOUT_MS;
+    this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_QQ_RETRY_DELAYS_MS;
+    this.logger = options.logger;
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
@@ -162,11 +177,25 @@ export class QQApiClient {
       headers["Content-Type"] = "application/json; charset=utf-8";
     }
 
-    const response = await this.fetchFn(url, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    const response = await fetchWithRetry(
+      url,
+      {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        retryDelaysMs: this.retryDelaysMs,
+        onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.logger?.warn(
+            `[qq] Transient error on ${method} ${path} (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${reason}`,
+          );
+        },
+      },
+    );
 
     if (response.status === 401 && !retried) {
       this.tokenManager.invalidate();

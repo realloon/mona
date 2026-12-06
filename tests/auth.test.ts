@@ -80,4 +80,51 @@ describe("QQTokenManager", () => {
 
     await expect(manager.getAccessToken()).rejects.toThrow(QQAuthError);
   });
+
+  test("retries transient ECONNRESET error when fetching token", async () => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const fetchFn = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new TypeError("ECONNRESET: The socket connection was closed unexpectedly.");
+        (err as TypeError & { code?: string }).code = "ECONNRESET";
+        throw err;
+      }
+      return makeJsonResponse({ access_token: "recovered-token", expires_in: 7200 });
+    }) as unknown as typeof fetch;
+
+    const manager = new QQTokenManager({
+      appId: "app-1",
+      appSecret: "secret-1",
+      retryDelaysMs: [0, 0],
+      logger: { warn: (msg) => warnings.push(msg) },
+      fetchFn,
+    });
+
+    expect(await manager.getAccessToken()).toBe("recovered-token");
+    expect(calls).toBe(2);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("attempt 1/3");
+  });
+
+  test("rethrows after exhausting transient retries", async () => {
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls += 1;
+      const err = new TypeError("ECONNRESET: The socket connection was closed unexpectedly.");
+      (err as TypeError & { code?: string }).code = "ECONNRESET";
+      throw err;
+    }) as unknown as typeof fetch;
+
+    const manager = new QQTokenManager({
+      appId: "app-1",
+      appSecret: "secret-1",
+      retryDelaysMs: [0, 0],
+      fetchFn,
+    });
+
+    await expect(manager.getAccessToken()).rejects.toThrow("ECONNRESET");
+    expect(calls).toBe(3);
+  });
 });

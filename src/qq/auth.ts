@@ -1,7 +1,17 @@
+import type { QQGatewayLogger } from "./gateway.ts";
+import {
+  DEFAULT_QQ_RETRY_DELAYS_MS,
+  DEFAULT_QQ_TIMEOUT_MS,
+  fetchWithRetry,
+} from "./http.ts";
+
 export interface TokenManagerOptions {
   appId: string;
   appSecret: string;
   refreshBufferMs?: number;
+  timeoutMs?: number;
+  retryDelaysMs?: readonly number[];
+  logger?: Pick<QQGatewayLogger, "warn">;
   fetchFn?: typeof fetch;
   now?: () => number;
 }
@@ -30,6 +40,9 @@ export class QQTokenManager {
   private readonly appId: string;
   private readonly appSecret: string;
   private readonly refreshBufferMs: number;
+  private readonly timeoutMs: number;
+  private readonly retryDelaysMs: readonly number[];
+  private readonly logger?: Pick<QQGatewayLogger, "warn">;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
 
@@ -41,6 +54,9 @@ export class QQTokenManager {
     this.appId = options.appId;
     this.appSecret = options.appSecret;
     this.refreshBufferMs = options.refreshBufferMs ?? DEFAULT_REFRESH_BUFFER_MS;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_QQ_TIMEOUT_MS;
+    this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_QQ_RETRY_DELAYS_MS;
+    this.logger = options.logger;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? (() => Date.now());
   }
@@ -65,16 +81,30 @@ export class QQTokenManager {
   }
 
   private async fetchToken(): Promise<string> {
-    const response = await this.fetchFn(QQ_TOKEN_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const response = await fetchWithRetry(
+      QQ_TOKEN_URL,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          appId: this.appId,
+          clientSecret: this.appSecret,
+        }),
       },
-      body: JSON.stringify({
-        appId: this.appId,
-        clientSecret: this.appSecret,
-      }),
-    });
+      {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        retryDelaysMs: this.retryDelaysMs,
+        onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.logger?.warn(
+            `[qq] Transient error fetching access token (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${reason}`,
+          );
+        },
+      },
+    );
 
     const text = await response.text();
     let data: RawTokenResponse;

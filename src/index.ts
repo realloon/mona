@@ -23,9 +23,10 @@ async function main(): Promise<void> {
   const tokenManager = new QQTokenManager({
     appId: config.qq.appId,
     appSecret: config.qq.appSecret,
+    logger,
   });
 
-  const apiClient = new QQApiClient({ tokenManager });
+  const apiClient = new QQApiClient({ tokenManager, logger });
 
   const deepseek = new DeepSeekClient({
     apiKey: config.deepseek.apiKey,
