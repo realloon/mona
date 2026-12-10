@@ -40,6 +40,7 @@ const MAX_ROUNDS_REPLY = "已达到单轮工具调用上限，请继续告诉我
 const ERROR_FALLBACK_REPLY = "抱歉，请求模型时出了点问题，请稍后再试。";
 const NEW_SESSION_COMMAND = "/new";
 const MAX_PASSIVE_REPLIES = 5;
+const MAX_REPLY_BUBBLES = 2;
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000;
 
@@ -80,6 +81,70 @@ function parseImageAttachment(attachment: C2CAttachment): NormalizedImageAttachm
     contentType: matched.mime,
     filename,
   };
+}
+
+function matchFenceOpen(line: string): { char: "`" | "~"; length: number } | null {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const marker = match[1]!;
+  const info = match[2] ?? "";
+  const char = marker[0] as "`" | "~";
+  if (char === "`" && info.includes("`")) {
+    return null;
+  }
+  return { char, length: marker.length };
+}
+
+function isFenceClose(line: string, fence: { char: "`" | "~"; length: number }): boolean {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!match) return false;
+  const marker = match[1]!;
+  return marker[0] === fence.char && marker.length >= fence.length;
+}
+
+export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (maxBubbles <= 1) return [trimmed];
+
+  const lines = trimmed.split(/\r?\n/);
+  const segments: string[] = [];
+  let current: string[] = [];
+  let fence: { char: "`" | "~"; length: number } | null = null;
+
+  for (const line of lines) {
+    if (fence) {
+      current.push(line);
+      if (isFenceClose(line, fence)) {
+        fence = null;
+      }
+      continue;
+    }
+
+    if (line.trim().length === 0) {
+      if (current.length > 0) {
+        segments.push(current.join("\n").trimEnd());
+        current = [];
+      }
+      continue;
+    }
+
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      fence = opened;
+    }
+    current.push(line);
+  }
+
+  if (current.length > 0) {
+    segments.push(current.join("\n").trimEnd());
+  }
+
+  if (segments.length <= 1 || segments.length > maxBubbles) {
+    return [trimmed];
+  }
+
+  return segments;
 }
 
 export async function runC2CAgentTurn(
@@ -194,6 +259,7 @@ export async function runC2CAgentTurn(
     : undefined;
 
   let replyContent: string | null = null;
+  let splitFinalReply = false;
 
   try {
     const result = await runAgentTurn({
@@ -227,6 +293,7 @@ export async function runC2CAgentTurn(
 
     if (pendingParts.length > 0) {
       replyContent = pendingParts.join("\n\n");
+      splitFinalReply = deferredTexts.length === 0;
     } else if (result.hitMaxRounds && isPassive) {
       replyContent = MAX_ROUNDS_REPLY;
     } else if (directMessagesSent === 0 && isPassive) {
@@ -247,7 +314,12 @@ export async function runC2CAgentTurn(
     return;
   }
 
-  await sendMarkdown(replyContent, "final");
+  const remainingPassiveSlots = isPassive ? MAX_PASSIVE_REPLIES - nextSeq + 1 : MAX_REPLY_BUBBLES;
+  const maxBubbles = splitFinalReply ? Math.min(MAX_REPLY_BUBBLES, remainingPassiveSlots) : 1;
+  const bubbles = splitReplyBubbles(replyContent, maxBubbles);
+  for (const bubble of bubbles) {
+    await sendMarkdown(bubble, "final");
+  }
 }
 
 export async function runScheduledJob(

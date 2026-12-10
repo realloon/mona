@@ -2,7 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerC2CChatHandler, runScheduledJob } from "../src/bot.ts";
+import {
+  registerC2CChatHandler,
+  runC2CAgentTurn,
+  runScheduledJob,
+  splitReplyBubbles,
+} from "../src/bot.ts";
 import { DeepSeekClient } from "../src/deepseek/client.ts";
 import { QQTokenManager } from "../src/qq/auth.ts";
 import { QQApiClient } from "../src/qq/client.ts";
@@ -952,5 +957,183 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     expect(sentMessages.map((m) => m.msg_id)).toEqual(["msg-send-img-1", "msg-send-img-1"]);
 
     gateway.stop();
+  });
+
+  test("splitReplyBubbles splits on a single fence-external blank line and preserves code fences and long replies", () => {
+    // 1 blank line -> 2 bubbles (including CRLF & consecutive blank lines)
+    expect(splitReplyBubbles("先睡吧\n\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
+    expect(splitReplyBubbles("先睡吧\r\n\r\n\r\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
+
+    // 2+ blank lines (3+ segments) -> keep as single long message
+    expect(splitReplyBubbles("第一段\n\n第二段\n\n第三段")).toEqual([
+      "第一段\n\n第二段\n\n第三段",
+    ]);
+
+    // Blank lines inside ``` or ~~~ fences do not split
+    const withCode = "代码在这：\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
+    expect(splitReplyBubbles(withCode)).toEqual([
+      "代码在这：",
+      "```ts\nconst a = 1;\n\nconst b = 2;\n```",
+    ]);
+
+    const onlyCodeWithBlanks = "~~~sh\necho 1\n\necho 2\n\necho 3\n~~~";
+    expect(splitReplyBubbles(onlyCodeWithBlanks)).toEqual([onlyCodeWithBlanks]);
+
+    // Inline triple backticks on a single line are not a fence opening
+    expect(splitReplyBubbles("用 ```foo``` 就行\n\n顺便测一下")).toEqual([
+      "用 ```foo``` 就行",
+      "顺便测一下",
+    ]);
+
+    // maxBubbles <= 1 never splits
+    expect(splitReplyBubbles("第一句\n\n第二句", 1)).toEqual(["第一句\n\n第二句"]);
+  });
+
+  test("splits final C2C reply into 2 bubbles when passive slots allow and keeps single bubble when only 1 slot left", async () => {
+    const monaHome = await makeTempHome();
+    const sentMessages: Array<{ content?: string; msg_id?: string; msg_seq?: number }> = [];
+    let scenario: "two-bubbles" | "three-paragraphs" | "one-slot-left" = "two-bubbles";
+    let roundInSlotScenario = 0;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "tok", expires_in: 7200 }));
+      }
+      if (url.includes("/v2/users/") && url.endsWith("/messages")) {
+        const body = JSON.parse(String(init?.body)) as {
+          markdown?: { content?: string };
+          msg_id?: string;
+          msg_seq?: number;
+        };
+        sentMessages.push({
+          content: body.markdown?.content,
+          msg_id: body.msg_id,
+          msg_seq: body.msg_seq,
+        });
+        return new Response(JSON.stringify({ id: `r-${sentMessages.length}`, timestamp: "1" }));
+      }
+      if (url === "https://api.deepseek.com/responses") {
+        if (scenario === "two-bubbles") {
+          return new Response(
+            JSON.stringify({
+              id: "resp_b1",
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: "好的，知道了\n\n对了你记得早点睡" }],
+                },
+              ],
+            }),
+          );
+        }
+        if (scenario === "three-paragraphs") {
+          return new Response(
+            JSON.stringify({
+              id: "resp_b2",
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: "第一段\n\n第二段\n\n第三段" }],
+                },
+              ],
+            }),
+          );
+        }
+        roundInSlotScenario += 1;
+        if (roundInSlotScenario <= 4) {
+          return new Response(
+            JSON.stringify({
+              id: `resp_slot_${roundInSlotScenario}`,
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: `进度 ${roundInSlotScenario}` }],
+                },
+                {
+                  type: "function_call",
+                  call_id: `c_slot_${roundInSlotScenario}`,
+                  name: "noop",
+                  arguments: "{}",
+                },
+              ],
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "resp_slot_final",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "搞定了\n\n还剩最后一个槽位不能拆" }],
+              },
+            ],
+          }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome });
+
+    // 1) Two bubbles -> sent as msg_seq 1 and 2
+    scenario = "two-bubbles";
+    await runC2CAgentTurn({
+      apiClient,
+      deepseek,
+      sessionStore,
+      openid: "USER_SPLIT",
+      userContent: [{ type: "input_text", text: "晚安" }],
+      msgId: "msg-split-1",
+      logger: silentLogger,
+    });
+    expect(sentMessages).toEqual([
+      { content: "好的，知道了", msg_id: "msg-split-1", msg_seq: 1 },
+      { content: "对了你记得早点睡", msg_id: "msg-split-1", msg_seq: 2 },
+    ]);
+
+    // 2) Three paragraphs -> kept as 1 bubble
+    sentMessages.length = 0;
+    scenario = "three-paragraphs";
+    await runC2CAgentTurn({
+      apiClient,
+      deepseek,
+      sessionStore,
+      openid: "USER_SPLIT",
+      userContent: [{ type: "input_text", text: "写长一点" }],
+      msgId: "msg-split-2",
+      logger: silentLogger,
+    });
+    expect(sentMessages).toEqual([
+      { content: "第一段\n\n第二段\n\n第三段", msg_id: "msg-split-2", msg_seq: 1 },
+    ]);
+
+    // 3) 4 interim messages already used slots 1..4 -> final 2-segment reply stays intact in slot 5
+    sentMessages.length = 0;
+    scenario = "one-slot-left";
+    await runC2CAgentTurn({
+      apiClient,
+      deepseek,
+      sessionStore,
+      openid: "USER_SPLIT",
+      userContent: [{ type: "input_text", text: "跑四步" }],
+      msgId: "msg-split-3",
+      executeTool: async () => "ok",
+      logger: silentLogger,
+    });
+    expect(sentMessages.map((m) => m.msg_seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(sentMessages[4]?.content).toBe("搞定了\n\n还剩最后一个槽位不能拆");
   });
 });
