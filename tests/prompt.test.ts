@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildInstructions, DEFAULT_INSTRUCTIONS } from "../src/agent/prompt.ts";
+import { buildInstructions } from "../src/agent/prompt.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "../src/memory/notes.ts";
 
 const tempDirs: string[] = [];
@@ -21,16 +21,6 @@ afterEach(async () => {
 });
 
 describe("buildInstructions", () => {
-  test("returns default instructions when MONA.md, skills, MEMORY.md, and notes are missing or blank", async () => {
-    const home = await makeTempHome();
-    expect(DEFAULT_INSTRUCTIONS).toContain("You are Mona");
-    expect(await buildInstructions(home)).toBe(DEFAULT_INSTRUCTIONS);
-
-    await writeFile(join(home, "MONA.md"), "   \n\t\n", "utf8");
-    await writeFile(join(home, "MEMORY.md"), "\n", "utf8");
-    expect(await buildInstructions(home)).toBe(DEFAULT_INSTRUCTIONS);
-  });
-
   test("orders prompt -> MONA.md -> available_skills -> MEMORY.md -> unconsolidated notes and preserves prefix", async () => {
     const home = await makeTempHome();
     await mkdir(join(home, "notes"), { recursive: true });

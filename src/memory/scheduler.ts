@@ -1,10 +1,10 @@
-import type { DeepSeekClient } from "../deepseek/client.ts";
+import type { LanguageModel } from "../ai/index.ts";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import { formatLocalMinuteKey, matchesCron, parseCron, type ParsedCron } from "../schedule/cron.ts";
 import { consolidateMemory } from "./consolidate.ts";
 
 export interface MemoryConsolidationSchedulerOptions {
-  deepseek: DeepSeekClient;
+  model: LanguageModel;
   monaHome: string;
   logger: QQGatewayLogger;
   cronExpression?: string;
@@ -16,7 +16,7 @@ const DEFAULT_CONSOLIDATION_CRON = "0 4 * * *";
 const DEFAULT_TICK_INTERVAL_MS = 30_000;
 
 export class MemoryConsolidationScheduler {
-  private readonly deepseek: DeepSeekClient;
+  private readonly model: LanguageModel;
   private readonly monaHome: string;
   private readonly logger: QQGatewayLogger;
   private readonly cron: ParsedCron;
@@ -28,7 +28,7 @@ export class MemoryConsolidationScheduler {
   private running = false;
 
   constructor(options: MemoryConsolidationSchedulerOptions) {
-    this.deepseek = options.deepseek;
+    this.model = options.model;
     this.monaHome = options.monaHome;
     this.logger = options.logger;
     this.cron = parseCron(options.cronExpression ?? DEFAULT_CONSOLIDATION_CRON);
@@ -65,7 +65,7 @@ export class MemoryConsolidationScheduler {
 
     try {
       await consolidateMemory({
-        deepseek: this.deepseek,
+        model: this.model,
         monaHome: this.monaHome,
         logger: this.logger,
         now: () => date,

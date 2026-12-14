@@ -5,6 +5,7 @@ import { loadConfig } from "./config.ts";
 import { DeepSeekClient } from "./deepseek/client.ts";
 import { createLogger } from "./logger.ts";
 import { MemoryConsolidationScheduler } from "./memory/scheduler.ts";
+import { ModelRegistry } from "./models.ts";
 import { QQTokenManager } from "./qq/auth.ts";
 import { QQApiClient } from "./qq/client.ts";
 import { QQGateway } from "./qq/gateway.ts";
@@ -19,6 +20,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
   const tools = createDefaultTools();
+  const models = new ModelRegistry(config);
 
   const tokenManager = new QQTokenManager({
     appId: config.qq.appId,
@@ -30,8 +32,6 @@ async function main(): Promise<void> {
 
   const deepseek = new DeepSeekClient({
     apiKey: config.deepseek.apiKey,
-    defaultModel: config.deepseek.model,
-    defaultTools: tools,
   });
 
   const sessionStore = new SessionStore();
@@ -47,10 +47,12 @@ async function main(): Promise<void> {
 
   const executorOptions = {
     apiClient,
+    models,
     deepseek,
     sessionStore,
     scheduleStore,
     workspace: sessionStore.monaHome,
+    tools,
     logger,
   };
 
@@ -65,8 +67,9 @@ async function main(): Promise<void> {
     onTrigger: (job, triggeredAt) => runScheduledJob(executorOptions, job, triggeredAt),
   });
 
+  const consolidationModel = models.getConsolidationModel();
   const memoryScheduler = new MemoryConsolidationScheduler({
-    deepseek,
+    model: consolidationModel.model,
     monaHome: sessionStore.monaHome,
     logger,
   });
@@ -81,8 +84,9 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
+  const defaultModel = models.getModel();
   logger.info(
-    `[main] Starting Mona QQ Bot (model=${config.deepseek.model}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
+    `[main] Starting Mona QQ Bot (default=${defaultModel.name} [${defaultModel.provider}/${defaultModel.modelId}], models=${models.listModels().length}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
   );
   try {
     await syncC2CCommandPanel(apiClient, logger);

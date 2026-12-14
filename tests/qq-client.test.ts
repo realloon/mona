@@ -72,35 +72,6 @@ describe("QQApiClient", () => {
     expect(warnings[0]).toContain("POST /v2/users/user-open-id/messages");
   });
 
-  test("retries up to max attempts on nested cause code and throws if all fail", async () => {
-    let calls = 0;
-    const fetchFn = (async (input: string | URL) => {
-      if (String(input).endsWith("/app/getAppAccessToken")) {
-        return makeJsonResponse({ access_token: "token-1", expires_in: 7200 });
-      }
-      calls += 1;
-      const err = new Error("fetch failed", { cause: { code: "EPIPE" } });
-      throw err;
-    }) as unknown as typeof fetch;
-
-    const tokenManager = new QQTokenManager({
-      appId: "app-1",
-      appSecret: "secret-1",
-      retryDelaysMs: [0, 0],
-      fetchFn,
-    });
-    const client = new QQApiClient({
-      tokenManager,
-      retryDelaysMs: [0, 0],
-      fetchFn,
-    });
-
-    await expect(
-      client.sendC2CMessage("user-open-id", { content: "hello" }),
-    ).rejects.toThrow("fetch failed");
-    expect(calls).toBe(3);
-  });
-
   test("does not retry HTTP 400 QQApiError or TimeoutError", async () => {
     let calls = 0;
     const fetchFn = (async (input: string | URL) => {

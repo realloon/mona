@@ -8,7 +8,9 @@ import {
   runScheduledJob,
   splitReplyBubbles,
 } from "../src/bot.ts";
+import type { AppConfig } from "../src/config.ts";
 import { DeepSeekClient } from "../src/deepseek/client.ts";
+import { ModelRegistry } from "../src/models.ts";
 import { QQTokenManager } from "../src/qq/auth.ts";
 import { QQApiClient } from "../src/qq/client.ts";
 import { QQGateway, type QQGatewayLogger, type WebSocketLike } from "../src/qq/gateway.ts";
@@ -62,6 +64,37 @@ async function makeTempHome(): Promise<string> {
   return dir;
 }
 
+function makeTestRegistry(fetchFn: typeof fetch): ModelRegistry {
+  const config: AppConfig = {
+    logLevel: "info",
+    qq: { appId: "app-1", appSecret: "secret-1" },
+    deepseek: { apiKey: "sk-test" },
+    providers: {
+      deepseek: {
+        protocol: "openai-responses",
+        baseURL: "https://api.deepseek.com",
+        apiKey: "sk-test",
+      },
+      google: {
+        protocol: "google",
+        apiKey: "goog-test",
+      },
+    },
+    models: {
+      "deepseek-flash": {
+        provider: "deepseek",
+        model: "deepseek-flash",
+      },
+      "gemini-flash": {
+        provider: "google",
+        model: "gemini-2.5-flash",
+      },
+    },
+    defaultModel: "deepseek-flash",
+  };
+  return new ModelRegistry(config, { fetchFn });
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -69,7 +102,7 @@ afterEach(async () => {
   }
 });
 
-describe("QQGateway + C2C DeepSeek chat handler", () => {
+describe("QQGateway + C2C multi-model chat handler", () => {
   test("preserves byte-identical multi-turn prefix and resets context on /new", async () => {
     const llmRequestBodies: Array<{ model: string; input: unknown[] }> = [];
     const qqReplies: Array<{
@@ -130,11 +163,8 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "app-1", appSecret: "secret-1", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
-    const deepseek = new DeepSeekClient({
-      apiKey: "sk-test",
-      defaultModel: "deepseek-flash",
-      fetchFn,
-    });
+    const models = makeTestRegistry(fetchFn);
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
     const gateway = new QQGateway({
       tokenManager,
@@ -148,7 +178,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     });
 
-    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
     await gateway.start();
 
     const ws = sockets[0]!;
@@ -158,7 +195,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const identify = JSON.parse(ws.sent[0]!);
     expect(identify.op).toBe(OpCode.IDENTIFY);
 
-    // Turn 1 (plus duplicate msg_id delivery)
     const msg1 = {
       op: OpCode.DISPATCH,
       s: 1,
@@ -174,7 +210,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     ws.emitJson(msg1);
     await Bun.sleep(20);
 
-    // Turn 2: should carry exact Turn 1 user + verbatim Turn 1 assistant output as prefix
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 2,
@@ -188,7 +223,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     });
     await Bun.sleep(20);
 
-    // Manual reset via /new
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 3,
@@ -202,7 +236,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     });
     await Bun.sleep(20);
 
-    // Turn 3 after reset: should only include the new user item
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 4,
@@ -222,11 +255,10 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const turn2Input = llmRequestBodies[1]!.input;
     const turn3Input = llmRequestBodies[2]!.input;
 
-    expect(turn1Input.length).toBe(2);
-    expect(turn2Input.length).toBe(5);
-    // Byte-identical prefix check: Turn 2 [user1, time1] === Turn 1 [user1, time1]
-    expect(JSON.stringify(turn2Input.slice(0, 2))).toBe(JSON.stringify(turn1Input));
-    expect(turn2Input[2]).toEqual({
+    expect(turn1Input.length).toBe(1);
+    expect(turn2Input.length).toBe(3);
+    expect(JSON.stringify(turn2Input.slice(0, 1))).toBe(JSON.stringify(turn1Input));
+    expect(turn2Input[1]).toEqual({
       id: "msg_out_1",
       type: "message",
       role: "assistant",
@@ -234,13 +266,10 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       content: [{ type: "output_text", text: "reply-1" }],
     });
 
-    // After /new, Turn 3 starts clean with [user3, time3]
-    expect(turn3Input.length).toBe(2);
-    expect(turn3Input[0]).toEqual({
-      type: "message",
-      role: "user",
-      content: [{ type: "input_text", text: "fresh start" }],
-    });
+    expect(turn3Input.length).toBe(1);
+    const turn3Content = (turn3Input[0] as { content: Array<{ type: string; text: string }> }).content;
+    expect(turn3Content[0]).toEqual({ type: "input_text", text: "fresh start" });
+    expect(turn3Content[1]?.text).toContain("Current time:");
 
     for (const reply of qqReplies) {
       expect(reply.msg_type).toBe(2);
@@ -258,7 +287,172 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     gateway.stop();
   });
 
-  test("does not persist failed turn when DeepSeek request fails", async () => {
+  test("handles /model listing, switching mid-session from DeepSeek to Google Gemini, and unknown model", async () => {
+    const qqReplies: string[] = [];
+    const hitUrls: string[] = [];
+    let geminiContents: unknown[] | undefined;
+
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/app/getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 7200 }));
+      }
+      if (url.endsWith("/gateway")) {
+        return new Response(JSON.stringify({ url: "wss://mock.qq.test/websocket/" }));
+      }
+      if (url.endsWith("/responses")) {
+        hitUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            id: "resp_ds_1",
+            status: "completed",
+            output: [
+              {
+                id: "rs_ds",
+                type: "reasoning",
+                content: [{ type: "reasoning_text", text: "ds secret thought" }],
+              },
+              {
+                id: "msg_ds_1",
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "来自 DeepSeek 的回复" }],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes(":generateContent")) {
+        hitUrls.push(url);
+        const body = JSON.parse(String(init?.body)) as { contents: unknown[] };
+        geminiContents = body.contents;
+        return new Response(
+          JSON.stringify({
+            responseId: "gem_1",
+            candidates: [
+              {
+                finishReason: "STOP",
+                content: {
+                  role: "model",
+                  parts: [{ text: "来自 Gemini 的接力回复" }],
+                },
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/v2/users/USER_MODEL/messages")) {
+        const body = JSON.parse(String(init?.body)) as { markdown: { content: string } };
+        qqReplies.push(body.markdown.content);
+        return new Response(JSON.stringify({ id: `qq-m-${qqReplies.length}`, timestamp: "1" }));
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const sockets: MockWebSocket[] = [];
+    const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
+    const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
+    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
+    const gateway = new QQGateway({
+      tokenManager,
+      apiClient,
+      logger: silentLogger,
+      createWebSocket: () => {
+        const ws = new MockWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
+    await gateway.start();
+
+    const ws = sockets[0]!;
+    ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
+    await Bun.sleep(10);
+
+    // 1) Turn 1 on default deepseek-flash
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 1,
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "m1", author: { user_openid: "USER_MODEL" }, content: "第一句", timestamp: "1" },
+    });
+    await Bun.sleep(20);
+
+    // 2) /model lists available models with current marker
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 2,
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "m2", author: { user_openid: "USER_MODEL" }, content: "/model", timestamp: "2" },
+    });
+    await Bun.sleep(20);
+
+    // 3) /model unknown -> error reply
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 3,
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "m3", author: { user_openid: "USER_MODEL" }, content: "/model nope", timestamp: "3" },
+    });
+    await Bun.sleep(20);
+
+    // 4) /model gemini-flash -> switches active model
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 4,
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "m4",
+        author: { user_openid: "USER_MODEL" },
+        content: "/model gemini-flash",
+        timestamp: "4",
+      },
+    });
+    await Bun.sleep(20);
+
+    // 5) Turn 2 continues the same session seamlessly on Google Gemini!
+    ws.emitJson({
+      op: OpCode.DISPATCH,
+      s: 5,
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "m5", author: { user_openid: "USER_MODEL" }, content: "继续聊", timestamp: "5" },
+    });
+    await Bun.sleep(20);
+
+    expect(hitUrls).toEqual([
+      "https://api.deepseek.com/responses",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    ]);
+    expect(qqReplies[0]).toBe("来自 DeepSeek 的回复");
+    expect(qqReplies[1]).toContain("当前模型：`deepseek-flash`");
+    expect(qqReplies[1]).toContain("`gemini-flash`");
+    expect(qqReplies[2]).toContain("未找到模型：`nope`");
+    expect(qqReplies[3]).toContain("已切换模型为 `gemini-flash`");
+    expect(qqReplies[4]).toBe("来自 Gemini 的接力回复");
+    expect(await sessionStore.getActiveModel("c2c:USER_MODEL")).toBe("gemini-flash");
+
+    // DeepSeek reasoning was stripped cleanly when replaying to Gemini, while assistant text was preserved
+    expect(geminiContents).toHaveLength(3);
+    expect((geminiContents![1] as { role: string; parts: unknown[] })).toEqual({
+      role: "model",
+      parts: [{ text: "来自 DeepSeek 的回复" }],
+    });
+
+    gateway.stop();
+  });
+
+  test("does not persist failed turn when model request fails", async () => {
     const sentBodies: unknown[] = [];
 
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -282,6 +476,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
     const gateway = new QQGateway({
@@ -295,7 +490,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     });
 
-    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
     await gateway.start();
 
     const ws = sockets[0]!;
@@ -325,7 +527,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     ).toContain("请稍后再试");
 
     const sessionId = await sessionStore.getOrCreateActiveSession("c2c:USER_OPENID_2");
-    expect(await sessionStore.loadInputItems(sessionId)).toEqual([]);
+    expect(await sessionStore.loadStoredMessages(sessionId)).toEqual([]);
 
     gateway.stop();
   });
@@ -402,6 +604,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
     const gateway = new QQGateway({
@@ -415,7 +618,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     });
 
-    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
     await gateway.start();
 
     const ws = sockets[0]!;
@@ -437,13 +647,17 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     await Bun.sleep(50);
 
     expect(uploadedFiles.length).toBe(1);
-    const upload = uploadedFiles[0] as { file_type: number; file_name: string; srv_send_msg: boolean; file_data: string };
+    const upload = uploadedFiles[0] as {
+      file_type: number;
+      file_name: string;
+      srv_send_msg: boolean;
+      file_data: string;
+    };
     expect(upload.file_type).toBe(3);
     expect(upload.file_name).toBe("voice.silk");
     expect(upload.srv_send_msg).toBe(false);
     expect(Buffer.from(upload.file_data, "base64").toString("ascii")).toContain("#!SILK_V3");
 
-    // Only the voice message was sent (no redundant empty-text fallback!)
     expect(sentMessages.length).toBe(1);
     expect(sentMessages[0]).toEqual({
       msg_type: 7,
@@ -521,6 +735,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
     const gateway = new QQGateway({
@@ -534,7 +749,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     });
 
-    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
     await gateway.start();
 
     const ws = sockets[0]!;
@@ -568,10 +790,11 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     gateway.stop();
   });
 
-  test("downloads QQ image attachment, uploads to DeepSeek Files API, and sends input_image", async () => {
+  test("downloads QQ image attachment to local media store and replays across turns via data URL", async () => {
     const downloadedUrls: string[] = [];
     const llmInputs: unknown[][] = [];
     const qqReplies: string[] = [];
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     let turn = 0;
 
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -584,17 +807,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       }
       if (url === "https://multimedia.nt.qq.com.cn/shot.png") {
         downloadedUrls.push(url);
-        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200 });
-      }
-      if (url === "https://api.deepseek.com/files") {
-        return new Response(
-          JSON.stringify({
-            id: "file-api-pic-1",
-            object: "file",
-            filename: "shot.png",
-            purpose: "user_data",
-          }),
-        );
+        return new Response(pngBytes, { status: 200 });
       }
       if (url.endsWith("/responses")) {
         turn += 1;
@@ -610,7 +823,12 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
                 type: "message",
                 role: "assistant",
                 status: "completed",
-                content: [{ type: "output_text", text: turn === 1 ? "这是一张截图。" : "是的，就是刚才那张图。" }],
+                content: [
+                  {
+                    type: "output_text",
+                    text: turn === 1 ? "这是一张截图。" : "是的，就是刚才那张图。",
+                  },
+                ],
               },
             ],
           }),
@@ -629,6 +847,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome: await makeTempHome() });
     const gateway = new QQGateway({
@@ -645,6 +864,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     registerC2CChatHandler({
       gateway,
       apiClient,
+      models,
       deepseek,
       sessionStore,
       logger: silentLogger,
@@ -656,7 +876,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     ws.emitJson({ op: OpCode.HELLO, d: { heartbeat_interval: 60_000 } });
     await Bun.sleep(10);
 
-    // Turn 1: pure image message (empty text, protocol-relative URL)
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 1,
@@ -677,7 +896,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     });
     await Bun.sleep(30);
 
-    // Turn 2: follow-up text question reuses persisted file_id in history
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 2,
@@ -691,16 +909,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     });
     await Bun.sleep(30);
 
+    const expectedDataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString("base64")}`;
     expect(downloadedUrls).toEqual(["https://multimedia.nt.qq.com.cn/shot.png"]);
     expect(llmInputs.length).toBe(2);
-    expect(llmInputs[0]!.length).toBe(2);
-    expect(llmInputs[0]![0]).toEqual({
-      type: "message",
-      role: "user",
-      content: [{ type: "input_image", file_id: "file-api-pic-1" }],
-    });
-    // Turn 2 preserves Turn 1's [input_image, time] verbatim as prefix
-    expect(JSON.stringify(llmInputs[1]!.slice(0, 2))).toBe(JSON.stringify(llmInputs[0]!));
+    expect(llmInputs[0]!.length).toBe(1);
+    const turn1ImgParts = (llmInputs[0]![0] as { content: unknown[] }).content;
+    expect(turn1ImgParts[0]).toEqual({ type: "input_image", image_url: expectedDataUrl });
+    expect((turn1ImgParts[1] as { text?: string }).text).toContain("Current time:");
+    expect(JSON.stringify(llmInputs[1]!.slice(0, 1))).toBe(JSON.stringify(llmInputs[0]!));
     expect(qqReplies).toEqual(["这是一张截图。", "是的，就是刚才那张图。"]);
 
     gateway.stop();
@@ -734,7 +950,12 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
                 type: "message",
                 role: "assistant",
                 status: "completed",
-                content: [{ type: "output_text", text: turn === 1 ? "早安！今天天气不错。" : "记得带件外套哦。" }],
+                content: [
+                  {
+                    type: "output_text",
+                    text: turn === 1 ? "早安！今天天气不错。" : "记得带件外套哦。",
+                  },
+                ],
               },
             ],
           }),
@@ -752,6 +973,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome });
     const scheduleStore = new ScheduleStore({ monaHome });
@@ -768,6 +990,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     const executorOptions = {
       apiClient,
+      models,
       deepseek,
       sessionStore,
       scheduleStore,
@@ -788,7 +1011,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       prompt: "跟用户道早安",
     });
 
-    // Trigger scheduled job at 07:00 (active message: no msg_id, no msg_seq)
     await runScheduledJob(executorOptions, job, new Date(2026, 11, 4, 7, 0));
 
     expect(sentPayloads.length).toBe(1);
@@ -799,7 +1021,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     expect(sentPayloads[0]!.msg_id).toBeUndefined();
     expect(sentPayloads[0]!.msg_seq).toBeUndefined();
 
-    // User replies at 07:05 -> shares the exact same active session context!
     ws.emitJson({
       op: OpCode.DISPATCH,
       s: 1,
@@ -814,8 +1035,8 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     await Bun.sleep(30);
 
     expect(llmInputs.length).toBe(2);
-    expect(llmInputs[1]!.length).toBe(5);
-    expect(JSON.stringify(llmInputs[1]!.slice(0, 2))).toBe(JSON.stringify(llmInputs[0]!));
+    expect(llmInputs[1]!.length).toBe(3);
+    expect(JSON.stringify(llmInputs[1]!.slice(0, 1))).toBe(JSON.stringify(llmInputs[0]!));
     expect(sentPayloads[1]).toEqual({
       msg_type: 2,
       markdown: { content: "记得带件外套哦。" },
@@ -903,6 +1124,7 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const sockets: MockWebSocket[] = [];
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome });
     const gateway = new QQGateway({
@@ -916,7 +1138,14 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       },
     });
 
-    registerC2CChatHandler({ gateway, apiClient, deepseek, sessionStore, logger: silentLogger });
+    registerC2CChatHandler({
+      gateway,
+      apiClient,
+      models,
+      deepseek,
+      sessionStore,
+      logger: silentLogger,
+    });
     await gateway.start();
 
     const ws = sockets[0]!;
@@ -950,7 +1179,6 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       srv_send_msg: false,
     });
 
-    // Both images sent as msg_type 7 with incrementing msg_seq, no redundant empty text reply
     expect(sentMessages.length).toBe(2);
     expect(sentMessages.map((m) => m.msg_type)).toEqual([7, 7]);
     expect(sentMessages.map((m) => m.msg_seq)).toEqual([1, 2]);
@@ -960,16 +1188,13 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
   });
 
   test("splitReplyBubbles splits on a single fence-external blank line and preserves code fences and long replies", () => {
-    // 1 blank line -> 2 bubbles (including CRLF & consecutive blank lines)
     expect(splitReplyBubbles("先睡吧\n\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
     expect(splitReplyBubbles("先睡吧\r\n\r\n\r\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
 
-    // 2+ blank lines (3+ segments) -> keep as single long message
     expect(splitReplyBubbles("第一段\n\n第二段\n\n第三段")).toEqual([
       "第一段\n\n第二段\n\n第三段",
     ]);
 
-    // Blank lines inside ``` or ~~~ fences do not split
     const withCode = "代码在这：\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
     expect(splitReplyBubbles(withCode)).toEqual([
       "代码在这：",
@@ -979,13 +1204,11 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
     const onlyCodeWithBlanks = "~~~sh\necho 1\n\necho 2\n\necho 3\n~~~";
     expect(splitReplyBubbles(onlyCodeWithBlanks)).toEqual([onlyCodeWithBlanks]);
 
-    // Inline triple backticks on a single line are not a fence opening
     expect(splitReplyBubbles("用 ```foo``` 就行\n\n顺便测一下")).toEqual([
       "用 ```foo``` 就行",
       "顺便测一下",
     ]);
 
-    // maxBubbles <= 1 never splits
     expect(splitReplyBubbles("第一句\n\n第二句", 1)).toEqual(["第一句\n\n第二句"]);
   });
 
@@ -1085,17 +1308,18 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
 
     const tokenManager = new QQTokenManager({ appId: "a", appSecret: "s", fetchFn });
     const apiClient = new QQApiClient({ tokenManager, fetchFn });
+    const models = makeTestRegistry(fetchFn);
     const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
     const sessionStore = new SessionStore({ monaHome });
 
-    // 1) Two bubbles -> sent as msg_seq 1 and 2
     scenario = "two-bubbles";
     await runC2CAgentTurn({
       apiClient,
+      models,
       deepseek,
       sessionStore,
       openid: "USER_SPLIT",
-      userContent: [{ type: "input_text", text: "晚安" }],
+      userContent: [{ type: "text", text: "晚安" }],
       msgId: "msg-split-1",
       logger: silentLogger,
     });
@@ -1104,15 +1328,15 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       { content: "对了你记得早点睡", msg_id: "msg-split-1", msg_seq: 2 },
     ]);
 
-    // 2) Three paragraphs -> kept as 1 bubble
     sentMessages.length = 0;
     scenario = "three-paragraphs";
     await runC2CAgentTurn({
       apiClient,
+      models,
       deepseek,
       sessionStore,
       openid: "USER_SPLIT",
-      userContent: [{ type: "input_text", text: "写长一点" }],
+      userContent: [{ type: "text", text: "写长一点" }],
       msgId: "msg-split-2",
       logger: silentLogger,
     });
@@ -1120,15 +1344,15 @@ describe("QQGateway + C2C DeepSeek chat handler", () => {
       { content: "第一段\n\n第二段\n\n第三段", msg_id: "msg-split-2", msg_seq: 1 },
     ]);
 
-    // 3) 4 interim messages already used slots 1..4 -> final 2-segment reply stays intact in slot 5
     sentMessages.length = 0;
     scenario = "one-slot-left";
     await runC2CAgentTurn({
       apiClient,
+      models,
       deepseek,
       sessionStore,
       openid: "USER_SPLIT",
-      userContent: [{ type: "input_text", text: "跑四步" }],
+      userContent: [{ type: "text", text: "跑四步" }],
       msgId: "msg-split-3",
       executeTool: async () => "ok",
       logger: silentLogger,

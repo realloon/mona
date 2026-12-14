@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   optionalPositiveInteger,
   parseObject,
@@ -8,7 +8,7 @@ import {
   requiredString,
 } from "./args.ts";
 import { detectImageFormat, formatBytes } from "./image.ts";
-import type { FunctionToolDefinition, ToolCall, ToolOutput } from "./types.ts";
+import type { ToolCall, ToolDefinition, ToolOutput } from "./types.ts";
 
 const READ_NAME = "read";
 const WRITE_NAME = "write";
@@ -20,14 +20,6 @@ const MAX_READ_BYTES = 50 * 1024;
 const MAX_READ_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_WRITE_BYTES = 4 * 1024 * 1024;
 const VISION_IMAGE_EXTS = new Set(["png", "jpg", "gif", "webp"]);
-
-export interface FileToolContext {
-  uploadImage?: (params: {
-    data: Uint8Array;
-    filename: string;
-    contentType: string;
-  }) => Promise<string>;
-}
 
 const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -64,9 +56,8 @@ const PATCH_DESCRIPTION = [
   "`@@` searches forward for its anchor and is not itself part of the change. Lines are matched exactly, including indentation and blank lines. `*** End of File` on a hunk asserts that hunk ends at the end of the file. Every added line starts with `+`, including the first. There is no rename hunk; add and delete instead. The whole patch is validated before anything is written, and a path may appear only once.",
 ].join("\n");
 
-export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
+export const fileToolDefinitions: readonly ToolDefinition[] = [
   {
-    type: "function",
     name: READ_NAME,
     description:
       "Read a text file or local image (png/jpg/gif/webp). Text files return numbered lines and report [truncated; next offset: N] when truncated; images are loaded directly for visual inspection.",
@@ -91,7 +82,6 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
     },
   },
   {
-    type: "function",
     name: WRITE_NAME,
     description: "Write a file.",
     parameters: {
@@ -105,7 +95,6 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
     },
   },
   {
-    type: "function",
     name: PATCH_NAME,
     description: PATCH_DESCRIPTION,
     parameters: {
@@ -122,14 +111,10 @@ export const fileToolDefinitions: readonly FunctionToolDefinition[] = [
   },
 ];
 
-export async function executeFileTool(
-  call: ToolCall,
-  workspace: string,
-  context?: FileToolContext,
-): Promise<ToolOutput> {
+export async function executeFileTool(call: ToolCall, workspace: string): Promise<ToolOutput> {
   switch (call.name) {
     case READ_NAME:
-      return readFileOrImage(call.arguments, workspace, context);
+      return readFileOrImage(call.arguments, workspace);
     case WRITE_NAME:
       return writeTextFile(call.arguments, workspace);
     case PATCH_NAME:
@@ -139,11 +124,7 @@ export async function executeFileTool(
   }
 }
 
-async function readFileOrImage(
-  argumentsJson: string,
-  workspace: string,
-  context?: FileToolContext,
-): Promise<ToolOutput> {
+async function readFileOrImage(argumentsJson: string, workspace: string): Promise<ToolOutput> {
   const root = parseObject(argumentsJson, READ_NAME);
   rejectUnknownProperties(root, READ_NAME, ["path", "offset", "limit"]);
   const pathText = requiredString(root, READ_NAME, "path");
@@ -156,27 +137,18 @@ async function readFileOrImage(
 
   const detectedImage = detectImageFormat(rawBytes);
   if (detectedImage && VISION_IMAGE_EXTS.has(detectedImage.ext)) {
-    if (!context?.uploadImage) {
-      throw new Error(`${READ_NAME} image inspection is unavailable in this environment`);
-    }
     if (rawBytes.byteLength > MAX_READ_IMAGE_BYTES) {
       throw new Error(`${READ_NAME} image exceeds 64 MiB limit (${rawBytes.byteLength} bytes)`);
     }
-    const rawName = basename(fullPath);
-    const filename = extname(rawName) ? rawName : `${rawName}.${detectedImage.ext}`;
-    const fileId = await context.uploadImage({
-      data: rawBytes,
-      filename,
-      contentType: detectedImage.mime,
-    });
     return [
       {
-        type: "input_text",
+        type: "text",
         text: `Image file: ${displayPath(fullPath, workspace)} (${detectedImage.mime}, ${formatBytes(rawBytes.byteLength)})`,
       },
       {
-        type: "input_image",
-        file_id: fileId,
+        type: "image",
+        path: fullPath,
+        mediaType: detectedImage.mime,
       },
     ];
   }

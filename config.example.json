@@ -1,0 +1,33 @@
+{
+  "logLevel": "info",
+  "qq": {
+    "appId": "",
+    "appSecret": ""
+  },
+  "deepseek": {
+    "apiKey": ""
+  },
+  "providers": {
+    "deepseek": {
+      "protocol": "openai-responses",
+      "baseURL": "https://api.deepseek.com",
+      "apiKey": ""
+    },
+    "google": {
+      "protocol": "google",
+      "apiKey": ""
+    }
+  },
+  "models": {
+    "deepseek-flash": {
+      "provider": "deepseek",
+      "model": "deepseek-flash"
+    },
+    "gemini-4-neon": {
+      "provider": "google",
+      "model": "gemini-4-neon"
+    }
+  },
+  "defaultModel": "deepseek-flash",
+  "consolidationModel": "deepseek-flash"
+}

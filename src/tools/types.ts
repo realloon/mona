@@ -1,15 +1,8 @@
-import type { ToolOutput } from "../deepseek/types.ts";
+import type { ToolDefinition } from "../ai/index.ts";
+import type { StoredToolResultOutput } from "../session/types.ts";
 
-export type { ToolOutput };
-
-export interface FunctionToolDefinition {
-  type: "function";
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export type ToolDefinition = FunctionToolDefinition;
+export type { ToolDefinition };
+export type ToolOutput = StoredToolResultOutput;
 
 export interface ToolCall {
   callId: string;

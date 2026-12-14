@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const RUN_TOOL_NAME = "run";
 const MAX_OUTPUT_BYTES = 50 * 1024;
@@ -27,8 +27,7 @@ function resolveShell(): ShellSpec {
 
 const shellSpec = resolveShell();
 
-export const runToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const runToolDefinition: ToolDefinition = {
   name: RUN_TOOL_NAME,
   description: `Run a shell command non-interactively using ${shellSpec.dialect} (avoid prompts, disable pagers, and do not leave processes hanging). Appends [exit code N]; check it and investigate failures.`,
   parameters: {

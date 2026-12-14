@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { access, appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ResponseInputItem } from "../deepseek/types.ts";
-import type { SessionHeaderRecord, SessionIndex, SessionRecord } from "./types.ts";
+import type { ModelMessage } from "../ai/index.ts";
+import { hydrateStoredMessage } from "../media/store.ts";
+import type { SessionHeaderRecord, SessionIndex, SessionRecord, StoredMessage } from "./types.ts";
 
 export interface SessionStoreOptions {
   monaHome?: string;
@@ -57,38 +58,35 @@ export class SessionStore {
     return this.createSession(chatKey, index);
   }
 
-  async loadInputItems(sessionId: string): Promise<ResponseInputItem[]> {
-    const { items } = await this.loadSessionHistory(sessionId);
-    return items;
+  async getActiveModel(chatKey: string): Promise<string | undefined> {
+    const index = await this.readIndex();
+    return index.models[chatKey];
+  }
+
+  async setActiveModel(chatKey: string, modelName: string): Promise<void> {
+    const index = await this.readIndex();
+    const nextIndex: SessionIndex = {
+      version: 2,
+      active: { ...index.active },
+      models: {
+        ...index.models,
+        [chatKey]: modelName,
+      },
+    };
+    await this.writeIndex(nextIndex);
+  }
+
+  async loadStoredMessages(sessionId: string): Promise<StoredMessage[]> {
+    const { messages } = await this.loadRawHistory(sessionId);
+    return messages;
   }
 
   async loadSessionHistory(
     sessionId: string,
-  ): Promise<{ items: ResponseInputItem[]; lastMessageAt: Date | null }> {
-    let raw: string;
-    try {
-      raw = await readFile(this.getSessionPath(sessionId), "utf8");
-    } catch (err) {
-      if (isNotFoundError(err)) return { items: [], lastMessageAt: null };
-      throw err;
-    }
-
-    const items: ResponseInputItem[] = [];
-    let lastTs: string | null = null;
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const record = JSON.parse(trimmed) as SessionRecord;
-      if (record.type === "item") {
-        items.push(record.item);
-        lastTs = record.ts;
-      }
-    }
-
-    const parsedDate = lastTs ? new Date(lastTs) : null;
-    const lastMessageAt =
-      parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate : null;
-    return { items, lastMessageAt };
+  ): Promise<{ messages: ModelMessage[]; lastMessageAt: Date | null }> {
+    const { messages: stored, lastMessageAt } = await this.loadRawHistory(sessionId);
+    const messages = await Promise.all(stored.map(hydrateStoredMessage));
+    return { messages, lastMessageAt };
   }
 
   async appendRecords(sessionId: string, records: SessionRecord[]): Promise<void> {
@@ -98,6 +96,35 @@ export class SessionStore {
     await appendFile(this.getSessionPath(sessionId), payload, "utf8");
   }
 
+  private async loadRawHistory(
+    sessionId: string,
+  ): Promise<{ messages: StoredMessage[]; lastMessageAt: Date | null }> {
+    let raw: string;
+    try {
+      raw = await readFile(this.getSessionPath(sessionId), "utf8");
+    } catch (err) {
+      if (isNotFoundError(err)) return { messages: [], lastMessageAt: null };
+      throw err;
+    }
+
+    const messages: StoredMessage[] = [];
+    let lastTs: string | null = null;
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const record = JSON.parse(trimmed) as SessionRecord;
+      if (record.type === "item") {
+        messages.push(record.message);
+        lastTs = record.ts;
+      }
+    }
+
+    const parsedDate = lastTs ? new Date(lastTs) : null;
+    const lastMessageAt =
+      parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate : null;
+    return { messages, lastMessageAt };
+  }
+
   private async createSession(chatKey: string, index: SessionIndex): Promise<string> {
     await mkdir(this.sessionsDir, { recursive: true });
 
@@ -105,7 +132,7 @@ export class SessionStore {
     const sessionId = formatSessionId(createdDate);
     const header: SessionHeaderRecord = {
       type: "session",
-      version: 1,
+      version: 2,
       id: sessionId,
       chatKey,
       createdAt: createdDate.toISOString(),
@@ -114,11 +141,12 @@ export class SessionStore {
     await writeFile(this.getSessionPath(sessionId), JSON.stringify(header) + "\n", "utf8");
 
     const nextIndex: SessionIndex = {
-      version: 1,
+      version: 2,
       active: {
         ...index.active,
         [chatKey]: sessionId,
       },
+      models: { ...index.models },
     };
     await this.writeIndex(nextIndex);
 
@@ -129,13 +157,20 @@ export class SessionStore {
     try {
       const raw = await readFile(this.indexPath, "utf8");
       const parsed = JSON.parse(raw) as Partial<SessionIndex>;
-      if (parsed && typeof parsed.active === "object" && parsed.active !== null) {
-        return { version: 1, active: parsed.active };
-      }
-      return { version: 1, active: {} };
+      return {
+        version: 2,
+        active:
+          parsed && typeof parsed.active === "object" && parsed.active !== null
+            ? parsed.active
+            : {},
+        models:
+          parsed && typeof parsed.models === "object" && parsed.models !== null
+            ? parsed.models
+            : {},
+      };
     } catch (err) {
       if (isNotFoundError(err)) {
-        return { version: 1, active: {} };
+        return { version: 2, active: {}, models: {} };
       }
       throw err;
     }

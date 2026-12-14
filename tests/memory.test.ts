@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeepSeekClient } from "../src/deepseek/client.ts";
-import { consolidateMemory, parseConsolidationOutput } from "../src/memory/consolidate.ts";
+import { createOpenAIResponses } from "../src/ai/index.ts";
+import { consolidateMemory } from "../src/memory/consolidate.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "../src/memory/notes.ts";
 import { MemoryConsolidationScheduler } from "../src/memory/scheduler.ts";
 import type { QQGatewayLogger } from "../src/qq/gateway.ts";
@@ -37,14 +37,12 @@ describe("memory consolidation", () => {
     await writeFile(join(home, "notes", "2026-12-05.md"), "- Likes pour-over coffee\n", "utf8");
     await writeFile(join(home, "notes", "2026-12-06.md"), "- Staying up late\n", "utf8");
 
-    // Before 04:00 consolidation, both yesterday and today are unconsolidated
     const initial = await listUnconsolidatedNotes(home);
     expect(initial.map((n) => n.filename)).toEqual(["2026-12-05.md", "2026-12-06.md"]);
 
     await markNotesConsolidated(home, initial, new Date(2026, 11, 6, 4, 0));
     expect(await listUnconsolidatedNotes(home)).toEqual([]);
 
-    // Editing 2026-12-06.md again after 04:00 re-queues only that file
     await writeFile(
       join(home, "notes", "2026-12-06.md"),
       "- Staying up late\n- Planning a trip to Kyoto\n",
@@ -64,10 +62,10 @@ describe("memory consolidation", () => {
       "utf8",
     );
 
-    const capturedBodies: Array<{ input: string; tools?: unknown[]; instructions?: string }> = [];
+    const capturedBodies: Array<{ input: unknown[]; tools?: unknown[]; instructions?: string }> = [];
     const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as {
-        input: string;
+        input: unknown[];
         tools?: unknown[];
         instructions?: string;
       };
@@ -83,7 +81,8 @@ describe("memory consolidation", () => {
               content: [
                 {
                   type: "output_text",
-                  text: "```json\n" +
+                  text:
+                    "```json\n" +
                     JSON.stringify({
                       memory: "- Name: Zhen\n- Prefers oolong tea",
                       summary: "补充乌龙茶偏好，过滤调试琐事",
@@ -97,21 +96,16 @@ describe("memory consolidation", () => {
       );
     }) as unknown as typeof fetch;
 
-    const deepseek = new DeepSeekClient({
+    const provider = createOpenAIResponses({
+      name: "deepseek",
+      baseURL: "https://api.deepseek.com",
       apiKey: "sk-test",
-      defaultTools: [
-        {
-          type: "function",
-          name: "dummy",
-          description: "dummy",
-          parameters: { type: "object", properties: {} },
-        },
-      ],
       fetchFn,
     });
+    const model = provider("deepseek-flash");
 
     const first = await consolidateMemory({
-      deepseek,
+      model,
       monaHome: home,
       logger: silentLogger,
       now: () => new Date(2026, 11, 6, 4, 0),
@@ -125,14 +119,13 @@ describe("memory consolidation", () => {
     });
     expect(capturedBodies.length).toBe(1);
     expect(capturedBodies[0]!.tools).toEqual([]);
-    expect(capturedBodies[0]!.input).toContain("Today's local date: 2026-12-06");
+    expect(JSON.stringify(capturedBodies[0]!.input)).toContain("Today's local date: 2026-12-06");
     expect(await readFile(join(home, "MEMORY.md"), "utf8")).toBe(
       "- Name: Zhen\n- Prefers oolong tea\n",
     );
 
-    // Second run with no new edits skips without calling API
     const second = await consolidateMemory({
-      deepseek,
+      model,
       monaHome: home,
       logger: silentLogger,
     });
@@ -168,9 +161,14 @@ describe("memory consolidation", () => {
       );
     }) as unknown as typeof fetch;
 
-    const deepseek = new DeepSeekClient({ apiKey: "sk-test", fetchFn });
+    const provider = createOpenAIResponses({
+      name: "deepseek",
+      baseURL: "https://api.deepseek.com",
+      apiKey: "sk-test",
+      fetchFn,
+    });
     const scheduler = new MemoryConsolidationScheduler({
-      deepseek,
+      model: provider("deepseek-flash"),
       monaHome: home,
       logger: silentLogger,
     });
@@ -179,12 +177,5 @@ describe("memory consolidation", () => {
     expect(await scheduler.tick(new Date(2026, 11, 6, 4, 0, 5))).toBe(true);
     expect(await scheduler.tick(new Date(2026, 11, 6, 4, 0, 35))).toBe(false);
     expect(apiCalls).toBe(1);
-  });
-
-  test("parseConsolidationOutput validates JSON shape", () => {
-    expect(
-      parseConsolidationOutput('{"memory":"- A","summary":"ok"}'),
-    ).toEqual({ memory: "- A", summary: "ok" });
-    expect(() => parseConsolidationOutput("not json")).toThrow();
   });
 });

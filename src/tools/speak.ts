@@ -1,7 +1,7 @@
 import { encode as encodeSilk } from "silk-wasm";
 import type { TtsVoiceId } from "../deepseek/types.ts";
 import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const SPEAK_TOOL_NAME = "speak";
 const TTS_SAMPLE_RATE = 24_000;
@@ -13,8 +13,7 @@ export interface SpeakToolContext {
   sendVoice(silkData: Uint8Array, durationMs: number): Promise<void>;
 }
 
-export const speakToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const speakToolDefinition: ToolDefinition = {
   name: SPEAK_TOOL_NAME,
   description:
     "Synthesize speech and send a voice message directly to the user in QQ. Do not repeat the same spoken text verbatim in your text reply unless extra visual details (such as links, lists, or code) are needed.",

@@ -10,6 +10,11 @@ export const DEFAULT_C2C_PANEL_ITEMS: readonly PanelItem[] = [
     name: "/new",
     desc: "开启新会话并重置上下文",
   },
+  {
+    type: "command",
+    name: "/model",
+    desc: "查看或切换当前对话模型",
+  },
 ];
 
 export type PanelSyncAction = "created" | "updated" | "unchanged";

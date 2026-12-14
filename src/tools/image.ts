@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const SEND_IMAGE_TOOL_NAME = "send_image";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -14,8 +14,7 @@ export interface SendImageToolContext {
   sendImage(source: SendImageSource): Promise<void>;
 }
 
-export const sendImageToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const sendImageToolDefinition: ToolDefinition = {
   name: SEND_IMAGE_TOOL_NAME,
   description:
     "Send an image directly to the user in QQ. Provide either a local image file `path` (png/jpg/gif/webp/bmp, up to 5 MiB) or a public `url` (http/https). Do not repeat an image link in your text reply once sent.",

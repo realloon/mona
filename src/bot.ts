@@ -1,22 +1,27 @@
 import { runAgentTurn } from "./agent/runner.ts";
 import type { DeepSeekClient } from "./deepseek/client.ts";
-import type { ResponseInputContentPart, ToolOutput } from "./deepseek/types.ts";
+import { saveMediaFile } from "./media/store.ts";
+import type { ModelRegistry } from "./models.ts";
 import type { QQApiClient } from "./qq/client.ts";
 import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
 import type { C2CAttachment, C2CMessageCreateEvent } from "./qq/types.ts";
 import { formatLocalDateTime } from "./schedule/cron.ts";
 import type { ScheduleJob, ScheduleStore } from "./schedule/store.ts";
 import type { SessionStore } from "./session/store.ts";
+import type { StoredUserContentPart } from "./session/types.ts";
 import type {
   ScheduleToolContext,
   SendImageToolContext,
   SpeakToolContext,
   ToolCall,
   ToolDefinition,
+  ToolOutput,
+  WebToolContext,
 } from "./tools/index.ts";
 
 export interface C2CExecutorOptions {
   apiClient: QQApiClient;
+  models: ModelRegistry;
   deepseek: DeepSeekClient;
   sessionStore: SessionStore;
   scheduleStore?: ScheduleStore;
@@ -34,11 +39,12 @@ export interface RegisterC2CChatOptions extends C2CExecutorOptions {
 }
 
 const EMPTY_INPUT_REPLY = "目前支持文字和图片消息，发一段文字或图片跟我聊聊吧。";
-const IMAGE_UPLOAD_ERROR_REPLY = "抱歉，读取图片时出了点问题，请稍后再试。";
+const IMAGE_DOWNLOAD_ERROR_REPLY = "抱歉，读取图片时出了点问题，请稍后再试。";
 const EMPTY_MODEL_REPLY = "（模型未返回有效文本内容）";
 const MAX_ROUNDS_REPLY = "已达到单轮工具调用上限，请继续告诉我下一步。";
 const ERROR_FALLBACK_REPLY = "抱歉，请求模型时出了点问题，请稍后再试。";
 const NEW_SESSION_COMMAND = "/new";
+const MODEL_COMMAND = "/model";
 const MAX_PASSIVE_REPLIES = 5;
 const MAX_REPLY_BUBBLES = 2;
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
@@ -55,6 +61,7 @@ const IMAGE_MIME_MAP: Record<string, { mime: string; ext: string }> = {
 interface NormalizedImageAttachment {
   url: string;
   contentType: string;
+  ext: string;
   filename: string;
 }
 
@@ -79,6 +86,7 @@ function parseImageAttachment(attachment: C2CAttachment): NormalizedImageAttachm
   return {
     url: normalizeAttachmentUrl(attachment.url),
     contentType: matched.mime,
+    ext: matched.ext,
     filename,
   };
 }
@@ -147,16 +155,39 @@ export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES):
   return segments;
 }
 
+function formatModelListLines(models: ModelRegistry, currentName?: string): string {
+  return models
+    .listModels()
+    .map((info) => {
+      const marker = info.name === currentName ? " [当前]" : "";
+      return `- \`${info.name}\` (${info.provider} / ${info.modelId})${marker}`;
+    })
+    .join("\n");
+}
+
+function parseModelCommand(text: string): { matched: true; target?: string } | { matched: false } {
+  const trimmed = text.trim();
+  if (trimmed.toLowerCase() === MODEL_COMMAND) {
+    return { matched: true };
+  }
+  const match = /^\/model\s+(.+)$/i.exec(trimmed);
+  if (!match) {
+    return { matched: false };
+  }
+  return { matched: true, target: match[1]!.trim() };
+}
+
 export async function runC2CAgentTurn(
   options: C2CExecutorOptions & {
     openid: string;
-    userContent: ResponseInputContentPart[];
+    userContent: StoredUserContentPart[];
     msgId?: string;
     now?: () => Date;
   },
 ): Promise<void> {
   const {
     apiClient,
+    models,
     deepseek,
     sessionStore,
     scheduleStore,
@@ -174,6 +205,8 @@ export async function runC2CAgentTurn(
   const isPassive = msgId !== undefined;
   const chatKey = `c2c:${openid}`;
   const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
+  const preferredModel = await sessionStore.getActiveModel(chatKey);
+  const activeModel = models.resolveModel(preferredModel);
 
   let nextSeq = 1;
   let directMessagesSent = 0;
@@ -258,12 +291,17 @@ export async function runC2CAgentTurn(
       }
     : undefined;
 
+  const web: WebToolContext = {
+    searchWeb: (params, signal) => deepseek.searchWeb(params, { signal }),
+    fetchWeb: (params, signal) => deepseek.fetchWeb(params, { signal }),
+  };
+
   let replyContent: string | null = null;
   let splitFinalReply = false;
 
   try {
     const result = await runAgentTurn({
-      deepseek,
+      model: activeModel.model,
       sessionStore,
       sessionId,
       userContent,
@@ -273,6 +311,7 @@ export async function runC2CAgentTurn(
       speak,
       sendImage,
       schedule,
+      web,
       onText: async (text) => {
         if (!isPassive || nextSeq < MAX_PASSIVE_REPLIES) {
           await sendMarkdown(text, "interim");
@@ -331,7 +370,7 @@ export async function runScheduledJob(
   await runC2CAgentTurn({
     ...options,
     openid: job.openid,
-    userContent: [{ type: "input_text", text: triggerText }],
+    userContent: [{ type: "text", text: triggerText }],
     now: () => triggeredAt,
   });
 }
@@ -340,7 +379,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
   const {
     gateway,
     apiClient,
-    deepseek,
+    models,
     sessionStore,
     logger,
     maxSeenIds = 1000,
@@ -395,14 +434,50 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       return;
     }
 
-    const userContent: ResponseInputContentPart[] = [];
+    if (imageAttachments.length === 0) {
+      const modelCmd = parseModelCommand(userText);
+      if (modelCmd.matched) {
+        if (!modelCmd.target) {
+          const current = models.resolveModel(await sessionStore.getActiveModel(chatKey));
+          const list = formatModelListLines(models, current.name);
+          await apiClient.sendC2CMessage(openid, {
+            content: `当前模型：\`${current.name}\` (${current.provider} / ${current.modelId})\n\n可用模型：\n${list}\n\n发送 \`/model <名称>\` 切换模型。`,
+            msg_id: event.id,
+          });
+          return;
+        }
+
+        if (!models.hasModel(modelCmd.target)) {
+          const current = models.resolveModel(await sessionStore.getActiveModel(chatKey));
+          const list = formatModelListLines(models, current.name);
+          await apiClient.sendC2CMessage(openid, {
+            content: `未找到模型：\`${modelCmd.target}\`\n\n可用模型：\n${list}`,
+            msg_id: event.id,
+          });
+          return;
+        }
+
+        await sessionStore.setActiveModel(chatKey, modelCmd.target);
+        const selected = models.getModel(modelCmd.target);
+        logger.info(
+          `[bot] Switched model for ${chatKey} -> ${selected.name} (${selected.provider}/${selected.modelId})`,
+        );
+        await apiClient.sendC2CMessage(openid, {
+          content: `已切换模型为 \`${selected.name}\` (${selected.provider} / ${selected.modelId})`,
+          msg_id: event.id,
+        });
+        return;
+      }
+    }
+
+    const userContent: StoredUserContentPart[] = [];
     if (userText) {
-      userContent.push({ type: "input_text", text: userText });
+      userContent.push({ type: "text", text: userText });
     }
 
     if (imageAttachments.length > 0) {
       try {
-        const uploadedImages = await Promise.all(
+        const savedImages = await Promise.all(
           imageAttachments.map(async (image) => {
             const res = await fetchFn(image.url, {
               signal: AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT_MS),
@@ -419,23 +494,22 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
               throw new Error(`Image exceeds 64 MiB limit (${data.byteLength} bytes)`);
             }
 
-            const uploaded = await deepseek.uploadFile({
-              data,
-              filename: image.filename,
-              contentType: image.contentType,
-              purpose: "user_data",
-            });
+            const savedPath = await saveMediaFile(sessionStore.monaHome, data, image.ext);
             logger.info(
-              `[bot] Uploaded QQ image ${image.filename} -> ${uploaded.id} (${data.byteLength} bytes)`,
+              `[bot] Saved QQ image ${image.filename} -> ${savedPath} (${data.byteLength} bytes)`,
             );
-            return { type: "input_image" as const, file_id: uploaded.id };
+            return {
+              type: "image" as const,
+              path: savedPath,
+              mediaType: image.contentType,
+            };
           }),
         );
-        userContent.push(...uploadedImages);
+        userContent.push(...savedImages);
       } catch (err) {
         logger.error(`[bot] Failed to process image attachment(s) for msgId=${event.id}`, err);
         await apiClient.sendC2CMessage(openid, {
-          content: IMAGE_UPLOAD_ERROR_REPLY,
+          content: IMAGE_DOWNLOAD_ERROR_REPLY,
           msg_id: event.id,
         });
         return;

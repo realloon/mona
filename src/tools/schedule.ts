@@ -1,7 +1,7 @@
 import { formatLocalDateTime } from "../schedule/cron.ts";
 import type { ScheduleJob } from "../schedule/store.ts";
 import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const SCHEDULE_TOOL_NAME = "schedule";
 
@@ -15,8 +15,7 @@ export interface ScheduleToolContext {
   delete(id: string): Promise<boolean>;
 }
 
-export const scheduleToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const scheduleToolDefinition: ToolDefinition = {
   name: SCHEDULE_TOOL_NAME,
   description:
     "Manage scheduled tasks (create, list, delete) that proactively trigger Mona to message the user in QQ. Supports recurring 5-field cron tasks and one-shot countdown tasks.",

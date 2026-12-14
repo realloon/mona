@@ -1,11 +1,10 @@
 import type { Skill } from "../agent/skills.ts";
 import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const SKILL_TOOL_NAME = "skill";
 
-export const skillToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const skillToolDefinition: ToolDefinition = {
   name: SKILL_TOOL_NAME,
   description:
     "Load a specialized skill when the task at hand matches one of the available skills in the system context.",

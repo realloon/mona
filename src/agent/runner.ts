@@ -1,37 +1,40 @@
 import {
-  extractFunctionCalls,
-  extractOutputText,
-  type DeepSeekClient,
-} from "../deepseek/client.ts";
-import type {
-  ResponseFunctionCallOutputItem,
-  ResponseInputContentPart,
-  ResponseInputItem,
-  ResponseInputMessage,
-  ResponseObject,
-  ToolOutput,
-} from "../deepseek/types.ts";
+  generateText,
+  type AssistantMessage,
+  type GenerateTextResult,
+  type LanguageModel,
+  type ModelMessage,
+} from "../ai/index.ts";
+import { hydrateStoredMessage } from "../media/store.ts";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import type { SessionStore } from "../session/store.ts";
-import type { SessionRecord } from "../session/types.ts";
+import type {
+  SessionRecord,
+  StoredToolMessage,
+  StoredUserContentPart,
+  StoredUserMessage,
+} from "../session/types.ts";
 import {
+  createDefaultTools,
   executeToolCall,
   type ScheduleToolContext,
   type SendImageToolContext,
   type SpeakToolContext,
   type ToolCall,
   type ToolDefinition,
+  type ToolOutput,
+  type WebToolContext,
 } from "../tools/index.ts";
 import { buildInstructions } from "./prompt.ts";
 import { listSkills } from "./skills.ts";
 import { buildTimeContextText } from "./time.ts";
 
 export interface RunAgentTurnOptions {
-  deepseek: DeepSeekClient;
+  model: LanguageModel;
   sessionStore: SessionStore;
   sessionId: string;
   userText?: string;
-  userContent?: ResponseInputContentPart[];
+  userContent?: StoredUserContentPart[];
   qqMsgId?: string;
   workspace: string;
   instructions?: string;
@@ -39,6 +42,7 @@ export interface RunAgentTurnOptions {
   speak?: SpeakToolContext;
   sendImage?: SendImageToolContext;
   schedule?: ScheduleToolContext;
+  web?: WebToolContext;
   onText?: (text: string) => void | Promise<void>;
   executeTool?: (call: ToolCall, workspace: string) => Promise<ToolOutput>;
   maxRounds?: number;
@@ -50,7 +54,7 @@ export interface RunAgentTurnOptions {
 export interface AgentTurnResult {
   text: string;
   rounds: number;
-  lastResponse: ResponseObject;
+  lastResponse: GenerateTextResult;
   hitMaxRounds: boolean;
 }
 
@@ -58,7 +62,7 @@ const DEFAULT_MAX_ROUNDS = 32;
 
 export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentTurnResult> {
   const {
-    deepseek,
+    model,
     sessionStore,
     sessionId,
     userText,
@@ -70,6 +74,7 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     speak,
     sendImage,
     schedule,
+    web,
     onText,
     executeTool,
     maxRounds = DEFAULT_MAX_ROUNDS,
@@ -78,134 +83,116 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
     logger,
   } = options;
 
-  const contentParts: ResponseInputContentPart[] =
+  const contentParts: StoredUserContentPart[] =
     userContent && userContent.length > 0
       ? userContent
       : userText
-        ? [{ type: "input_text", text: userText }]
+        ? [{ type: "text", text: userText }]
         : [];
   if (contentParts.length === 0) {
     throw new Error("runAgentTurn requires non-empty userText or userContent");
   }
 
   const skills = await listSkills(workspace);
-  const uploadImage = async (params: {
-    data: Uint8Array;
-    filename: string;
-    contentType: string;
-  }) => {
-    const uploaded = await deepseek.uploadFile({
-      ...params,
-      purpose: "user_data",
-    });
-    logger.info(
-      `[agent] Uploaded local image ${params.filename} -> ${uploaded.id} (${params.data.byteLength} bytes)`,
-    );
-    return uploaded.id;
-  };
   const originalQuestion = contentParts
-    .filter((part): part is { type: "input_text"; text: string } => part.type === "input_text")
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
     .map((part) => part.text)
     .join(" ")
     .trim();
-  const web = {
-    searchWeb: (params: Parameters<DeepSeekClient["searchWeb"]>[0], signal?: AbortSignal) =>
-      deepseek.searchWeb(params, { signal }),
-    fetchWeb: (params: Parameters<DeepSeekClient["fetchWeb"]>[0], signal?: AbortSignal) =>
-      deepseek.fetchWeb(params, { signal }),
-    ...(originalQuestion ? { originalQuestion } : {}),
-  };
+  const resolvedWeb: WebToolContext | undefined = web
+    ? {
+        ...web,
+        ...(originalQuestion && !web.originalQuestion ? { originalQuestion } : {}),
+      }
+    : undefined;
   const runTool =
     executeTool ??
     ((call, dir) =>
-      executeToolCall(call, dir, { speak, sendImage, schedule, web, uploadImage, skills }));
+      executeToolCall(call, dir, {
+        speak,
+        sendImage,
+        schedule,
+        web: resolvedWeb,
+        skills,
+      }));
+  const resolvedTools = tools ?? createDefaultTools();
   const resolvedInstructions =
     instructions ?? (await buildInstructions(workspace, { skills }));
-  const { items: history, lastMessageAt } = await sessionStore.loadSessionHistory(sessionId);
+  const { messages: history, lastMessageAt } = await sessionStore.loadSessionHistory(sessionId);
   const turnTime = now();
   const userTs = turnTime.toISOString();
 
-  const userItem: ResponseInputMessage = {
-    type: "message",
+  const storedUserMessage: StoredUserMessage = {
     role: "user",
-    content: contentParts,
+    content: [
+      ...contentParts,
+      { type: "text", text: buildTimeContextText(turnTime, lastMessageAt, timeZone) },
+    ],
   };
-  const timeItem: ResponseInputMessage = {
-    type: "message",
-    role: "user",
-    content: [{ type: "input_text", text: buildTimeContextText(turnTime, lastMessageAt, timeZone) }],
-  };
-  const input: ResponseInputItem[] = [...history, userItem, timeItem];
+
+  const messages: ModelMessage[] = [...history, await hydrateStoredMessage(storedUserMessage)];
 
   let userPersisted = false;
 
   for (let round = 1; round <= maxRounds; round++) {
     const startedAt = Date.now();
-    const response = await deepseek.createResponse({
-      input,
-      instructions: resolvedInstructions,
-      ...(tools !== undefined ? { tools } : {}),
+    const response = await generateText({
+      model,
+      system: resolvedInstructions,
+      messages,
+      tools: resolvedTools,
     });
 
     const elapsedMs = Date.now() - startedAt;
     const usage = response.usage;
-    const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
-    const text = extractOutputText(response);
-    const calls = extractFunctionCalls(response);
+    const cached = usage?.cachedInputTokens ?? 0;
+    const text = response.text;
+    const calls: ToolCall[] = response.toolCalls.map((tc) => ({
+      callId: tc.toolCallId,
+      name: tc.toolName,
+      arguments: tc.args,
+    }));
 
     logger.info(
-      `[agent] Round ${round} completed in ${elapsedMs}ms (session=${sessionId}, id=${response.id}, in=${usage?.input_tokens ?? "?"}, cached=${cached}, out=${usage?.output_tokens ?? "?"}, calls=${calls.length})`,
+      `[agent] Round ${round} completed in ${elapsedMs}ms (provider=${model.provider}, model=${model.modelId}, session=${sessionId}, id=${response.response.id}, in=${usage?.inputTokens ?? "?"}, cached=${cached}, out=${usage?.outputTokens ?? "?"}, calls=${calls.length})`,
     );
 
     const assistantTs = now().toISOString();
-    const assistantItems: ResponseInputItem[] =
-      Array.isArray(response.output) && response.output.length > 0
-        ? response.output
+    const assistantMessage: AssistantMessage | null =
+      response.content.length > 0
+        ? { role: "assistant", content: response.content }
         : text
-          ? [
-              {
-                type: "message",
-                role: "assistant",
-                content: [{ type: "output_text", text }],
-              },
-            ]
-          : [];
+          ? { role: "assistant", content: [{ type: "text", text }] }
+          : null;
 
     const records: SessionRecord[] = [];
     if (!userPersisted) {
-      records.push(
-        {
-          type: "item",
-          ts: userTs,
-          source: "user",
-          qqMsgId,
-          item: userItem,
-        },
-        {
-          type: "item",
-          ts: userTs,
-          source: "time",
-          item: timeItem,
-        },
-      );
+      records.push({
+        type: "item",
+        ts: userTs,
+        source: "user",
+        qqMsgId,
+        message: storedUserMessage,
+      });
       userPersisted = true;
     }
 
-    for (const item of assistantItems) {
+    if (assistantMessage) {
       records.push({
         type: "item",
         ts: assistantTs,
         source: "assistant",
-        responseId: response.id,
-        item,
+        responseId: response.response.id,
+        message: assistantMessage,
       });
     }
 
     records.push({
       type: "usage",
       ts: assistantTs,
-      responseId: response.id,
-      model: response.model,
+      responseId: response.response.id,
+      provider: model.provider,
+      model: response.response.modelId ?? model.modelId,
       usage: response.usage,
     });
 
@@ -229,25 +216,30 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
 
     const outputs = await Promise.all(calls.map((call) => runTool(call, workspace)));
     const toolTs = new Date().toISOString();
-    const toolOutputItems: ResponseFunctionCallOutputItem[] = calls.map((call, index) => ({
-      type: "function_call_output",
-      call_id: call.callId,
-      output: outputs[index] ?? "",
-    }));
+    const storedToolMessage: StoredToolMessage = {
+      role: "tool",
+      content: calls.map((call, index) => ({
+        type: "tool-result",
+        toolCallId: call.callId,
+        toolName: call.name,
+        output: outputs[index] ?? "",
+      })),
+    };
 
-    for (const outputItem of toolOutputItems) {
-      records.push({
-        type: "item",
-        ts: toolTs,
-        source: "tool",
-        responseId: response.id,
-        item: outputItem,
-      });
-    }
+    records.push({
+      type: "item",
+      ts: toolTs,
+      source: "tool",
+      responseId: response.response.id,
+      message: storedToolMessage,
+    });
 
     await sessionStore.appendRecords(sessionId, records);
 
-    input.push(...assistantItems, ...toolOutputItems);
+    if (assistantMessage) {
+      messages.push(assistantMessage);
+    }
+    messages.push(await hydrateStoredMessage(storedToolMessage));
 
     if (round === maxRounds) {
       return {

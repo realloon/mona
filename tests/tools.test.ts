@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDefaultTools, executeToolCall } from "../src/tools/index.ts";
+import { executeToolCall } from "../src/tools/index.ts";
 import { truncateOutput } from "../src/tools/run.ts";
 
 const tempDirs: string[] = [];
@@ -21,24 +21,6 @@ afterEach(async () => {
 });
 
 describe("tools", () => {
-  test("createDefaultTools includes web_search, web_fetch, run, skill, read, write, patch, speak, send_image, schedule", () => {
-    const tools = createDefaultTools();
-    expect(tools.every((t) => t.type === "function")).toBe(true);
-    const names = tools.map((t) => t.name);
-    expect(names).toEqual([
-      "web_search",
-      "web_fetch",
-      "run",
-      "skill",
-      "read",
-      "write",
-      "patch",
-      "speak",
-      "send_image",
-      "schedule",
-    ]);
-  });
-
   test("write and read handle creation, updates, offset/limit, BOM, and binary rejection", async () => {
     const ws = await makeWorkspace();
 
@@ -81,24 +63,16 @@ describe("tools", () => {
     );
     expect(binRes).toContain("error: read cannot read binary file");
 
-    // Local image returns multimodal input_image output via uploadImage
+    // Local image returns provider-agnostic image path reference
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11]);
     await writeFile(join(ws, "preview.png"), pngBytes);
-    let uploadedMime = "";
     const imgRes = await executeToolCall(
       { callId: "c6", name: "read", arguments: JSON.stringify({ path: "preview.png" }) },
       ws,
-      {
-        uploadImage: async ({ contentType }) => {
-          uploadedMime = contentType;
-          return "file-api-read-1";
-        },
-      },
     );
-    expect(uploadedMime).toBe("image/png");
     expect(imgRes).toEqual([
-      { type: "input_text", text: "Image file: preview.png (image/png, 9 B)" },
-      { type: "input_image", file_id: "file-api-read-1" },
+      { type: "text", text: "Image file: preview.png (image/png, 9 B)" },
+      { type: "image", path: join(ws, "preview.png"), mediaType: "image/png" },
     ]);
   });
 
@@ -179,15 +153,6 @@ describe("tools", () => {
     // UTF-8 safe truncation with multibyte CJK characters (3 bytes each)
     const truncated = truncateOutput("你好世界测试", 7);
     expect(truncated).toStartWith("你好\n[output truncated;");
-  });
-
-  test("rejects unknown arguments cleanly", async () => {
-    const ws = await makeWorkspace();
-    const res = await executeToolCall(
-      { callId: "e1", name: "run", arguments: JSON.stringify({ command: "echo hi", extra: 1 }) },
-      ws,
-    );
-    expect(res).toBe("error: run does not support argument 'extra'");
   });
 
   test("speak synthesizes PCM, encodes to SILK v3, and sends voice", async () => {

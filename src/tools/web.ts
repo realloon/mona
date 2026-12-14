@@ -12,7 +12,7 @@ import {
   requiredString,
 } from "./args.ts";
 import { truncateOutput } from "./run.ts";
-import type { FunctionToolDefinition, ToolCall } from "./types.ts";
+import type { ToolCall, ToolDefinition } from "./types.ts";
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
 export const WEB_FETCH_TOOL_NAME = "web_fetch";
@@ -30,8 +30,7 @@ export interface WebToolContext {
   originalQuestion?: string;
 }
 
-export const webSearchToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const webSearchToolDefinition: ToolDefinition = {
   name: WEB_SEARCH_TOOL_NAME,
   description:
     "Search the live web using DeepSeek Search. Accepts 1 to 5 queries (each up to 128 characters; supports site:, -site:, and quoted phrases) and returns ranked markdown links with summaries and dates. Use `web_fetch` afterward when you need the full text of a specific page.",
@@ -57,8 +56,7 @@ export const webSearchToolDefinition: FunctionToolDefinition = {
   },
 };
 
-export const webFetchToolDefinition: FunctionToolDefinition = {
-  type: "function",
+export const webFetchToolDefinition: ToolDefinition = {
   name: WEB_FETCH_TOOL_NAME,
   description:
     "Fetch a public http/https web page via DeepSeek Fetch and return its main content as Markdown. Cannot reach localhost or private intranet addresses.",

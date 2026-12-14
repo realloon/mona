@@ -2,13 +2,13 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractOutputText, type DeepSeekClient } from "../deepseek/client.ts";
+import { generateText, type LanguageModel } from "../ai/index.ts";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import { DEFAULT_MONA_HOME } from "../session/store.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "./notes.ts";
 
 export interface ConsolidateMemoryOptions {
-  deepseek: DeepSeekClient;
+  model: LanguageModel;
   monaHome?: string;
   logger: QQGatewayLogger;
   now?: () => Date;
@@ -36,7 +36,7 @@ function formatLocalDate(date: Date): string {
 export async function consolidateMemory(
   options: ConsolidateMemoryOptions,
 ): Promise<ConsolidationResult> {
-  const { deepseek, monaHome = DEFAULT_MONA_HOME, logger, now = () => new Date() } = options;
+  const { model, monaHome = DEFAULT_MONA_HOME, logger, now = () => new Date() } = options;
 
   const unconsolidated = await listUnconsolidatedNotes(monaHome);
   if (unconsolidated.length === 0) {
@@ -70,17 +70,17 @@ export async function consolidateMemory(
   ].join("\n");
 
   logger.info(
-    `[memory] Consolidating ${unconsolidated.length} note file(s): ${unconsolidated.map((n) => n.filename).join(", ")}`,
+    `[memory] Consolidating ${unconsolidated.length} note file(s) with ${model.provider}/${model.modelId}: ${unconsolidated.map((n) => n.filename).join(", ")}`,
   );
 
-  const response = await deepseek.createResponse({
-    instructions: CONSOLIDATION_INSTRUCTIONS,
-    input: userPrompt,
+  const response = await generateText({
+    model,
+    system: CONSOLIDATION_INSTRUCTIONS,
+    prompt: userPrompt,
     tools: [],
   });
 
-  const rawText = extractOutputText(response);
-  const parsed = parseConsolidationOutput(rawText);
+  const parsed = parseConsolidationOutput(response.text);
   const nextMemory = parsed.memory.trim();
   const normalizedExisting = existingMemory.trim();
   const changed = nextMemory !== normalizedExisting;

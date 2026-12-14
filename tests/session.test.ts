@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ResponseInputItem } from "../src/deepseek/types.ts";
 import { SessionStore } from "../src/session/store.ts";
+import type { StoredMessage } from "../src/session/types.ts";
 
 const tempDirs: string[] = [];
 
@@ -21,72 +21,96 @@ afterEach(async () => {
 });
 
 describe("SessionStore", () => {
-  test("persists active session across store restarts and keeps byte-identical prefixes", async () => {
+  test("persists active session and model preference across restarts", async () => {
     const monaHome = await makeTempHome();
     const store1 = new SessionStore({ monaHome });
 
     const sessionId = await store1.getOrCreateActiveSession("c2c:user-1");
-    expect(await store1.loadInputItems(sessionId)).toEqual([]);
+    expect(await store1.loadStoredMessages(sessionId)).toEqual([]);
 
-    const turn1User: ResponseInputItem = {
-      type: "message",
+    await store1.setActiveModel("c2c:user-1", "gemini-2.5-flash");
+
+    const turn1User: StoredMessage = {
       role: "user",
-      content: [{ type: "input_text", text: "记住数字 42" }],
+      content: [{ type: "text", text: "记住数字 42" }],
     };
-    const turn1Assistant: ResponseInputItem = {
-      id: "msg_1",
-      type: "message",
+    const turn1Assistant: StoredMessage = {
       role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text: "好的，已记住 42。", annotations: [] }],
+      content: [
+        {
+          type: "text",
+          text: "好的，已记住 42。",
+          providerMetadata: {
+            openaiResponses: {
+              provider: "deepseek",
+              rawItem: {
+                id: "msg_1",
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: "好的，已记住 42。" }],
+              },
+            },
+          },
+        },
+      ],
     };
 
     await store1.appendRecords(sessionId, [
-      { type: "item", ts: "2026-12-04T03:00:00.000Z", source: "user", qqMsgId: "q1", item: turn1User },
+      {
+        type: "item",
+        ts: "2026-12-04T03:00:00.000Z",
+        source: "user",
+        qqMsgId: "q1",
+        message: turn1User,
+      },
       {
         type: "item",
         ts: "2026-12-04T03:00:01.000Z",
         source: "assistant",
         responseId: "resp_1",
-        item: turn1Assistant,
+        message: turn1Assistant,
       },
       {
         type: "usage",
         ts: "2026-12-04T03:00:01.000Z",
         responseId: "resp_1",
+        provider: "deepseek",
         model: "deepseek-flash",
-        usage: { input_tokens: 10, output_tokens: 8 },
+        usage: { inputTokens: 10, outputTokens: 8 },
       },
     ]);
 
     // Simulate process restart with a fresh SessionStore instance
     const store2 = new SessionStore({ monaHome });
     expect(await store2.getOrCreateActiveSession("c2c:user-1")).toBe(sessionId);
+    expect(await store2.getActiveModel("c2c:user-1")).toBe("gemini-2.5-flash");
 
-    const replayed = await store2.loadInputItems(sessionId);
+    const replayed = await store2.loadStoredMessages(sessionId);
     expect(JSON.stringify(replayed)).toBe(JSON.stringify([turn1User, turn1Assistant]));
   });
 
-  test("resetSession creates a new empty session and preserves the archived jsonl", async () => {
+  test("resetSession creates a new empty session, preserves active model, and archives old jsonl", async () => {
     const monaHome = await makeTempHome();
     const store = new SessionStore({ monaHome });
 
     const firstId = await store.getOrCreateActiveSession("c2c:user-1");
+    await store.setActiveModel("c2c:user-1", "gemini-2.5-flash");
     await store.appendRecords(firstId, [
       {
         type: "item",
         ts: "2026-12-04T03:00:00.000Z",
         source: "user",
-        item: { type: "message", role: "user", content: [{ type: "input_text", text: "old" }] },
+        message: { role: "user", content: [{ type: "text", text: "old" }] },
       },
     ]);
 
     const secondId = await store.resetSession("c2c:user-1");
     expect(secondId).not.toBe(firstId);
     expect(await store.getOrCreateActiveSession("c2c:user-1")).toBe(secondId);
-    expect(await store.loadInputItems(secondId)).toEqual([]);
+    expect(await store.getActiveModel("c2c:user-1")).toBe("gemini-2.5-flash");
+    expect(await store.loadStoredMessages(secondId)).toEqual([]);
 
-    // Old session file remains intact on disk
     const archivedRaw = await readFile(store.getSessionPath(firstId), "utf8");
     expect(archivedRaw).toContain('"text":"old"');
   });
