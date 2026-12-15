@@ -16,14 +16,12 @@ export class AiApiError extends Error {
   readonly requestId?: string;
   readonly body: string;
 
-  constructor(options: AiApiErrorOptions) {
-    super(options.message);
+  constructor(opts: AiApiErrorOptions) {
+    super(opts.message);
     this.name = "AiApiError";
-    this.provider = options.provider;
-    this.status = options.status;
-    this.code = options.code;
-    this.type = options.type;
-    this.requestId = options.requestId;
-    this.body = options.body;
+    Object.assign(this, opts);
+    this.provider = opts.provider;
+    this.status = opts.status;
+    this.body = opts.body;
   }
 }

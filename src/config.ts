@@ -2,26 +2,17 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { GoogleThinkingLevel, ReasoningEffort } from "./ai/index.ts";
+import { isEnoent } from "./fs.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-export interface OpenAIResponsesProviderConfig {
-  protocol: "openai-responses";
+export interface ProviderConfig {
+  protocol: "openai-responses" | "google";
   baseURL?: string;
   apiKey: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
 }
-
-export interface GoogleProviderConfig {
-  protocol: "google";
-  baseURL?: string;
-  apiKey: string;
-  headers?: Record<string, string>;
-  timeoutMs?: number;
-}
-
-export type ProviderConfig = OpenAIResponsesProviderConfig | GoogleProviderConfig;
 
 export interface ModelEntryConfig {
   provider: string;
@@ -37,13 +28,8 @@ export interface ModelEntryConfig {
 
 export interface AppConfig {
   logLevel: LogLevel;
-  qq: {
-    appId: string;
-    appSecret: string;
-  };
-  deepseek: {
-    apiKey: string;
-  };
+  qq: { appId: string; appSecret: string };
+  deepseek: { apiKey: string };
   providers: Record<string, ProviderConfig>;
   models: Record<string, ModelEntryConfig>;
   defaultModel: string;
@@ -52,241 +38,119 @@ export interface AppConfig {
 
 export const DEFAULT_CONFIG_PATH = join(homedir(), ".mona", "config.json");
 
+const LOG_LEVELS = new Set<LogLevel>(["debug", "info", "warn", "error"]);
 const REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "medium", "high", "max"]);
-const GOOGLE_THINKING_LEVELS = new Set<GoogleThinkingLevel>([
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-]);
+const THINKING_LEVELS = new Set<GoogleThinkingLevel>(["minimal", "low", "medium", "high", "xhigh"]);
+
+function fail(msg: string): never { throw new Error(`Invalid config: ${msg}`); }
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`Invalid config: ${label} must be an object`);
-  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(`${label} must be an object`);
   return value as Record<string, unknown>;
 }
 
-function requiredString(obj: Record<string, unknown>, key: string, label: string): string {
-  const value = obj[key];
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`Invalid config: ${label}.${key} must be a non-empty string`);
-  }
-  return value.trim();
+function str(obj: Record<string, unknown>, key: string, label: string, required = true): string | undefined {
+  const v = obj[key];
+  if (v === undefined && !required) return undefined;
+  if (typeof v !== "string" || !v.trim()) fail(`${label}.${key} must be a non-empty string`);
+  return v.trim();
 }
 
-function optionalString(obj: Record<string, unknown>, key: string, label: string): string | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`Invalid config: ${label}.${key} must be a non-empty string`);
-  }
-  return value.trim();
+function num(obj: Record<string, unknown>, key: string, label: string, kind: "finite" | "posInt" | "nonNegInt"): number | undefined {
+  const v = obj[key];
+  if (v === undefined) return undefined;
+  const ok = typeof v === "number" && (kind === "finite" ? Number.isFinite(v) : Number.isInteger(v) && (kind === "posInt" ? v > 0 : v >= 0));
+  if (!ok) fail(`${label}.${key} must be a valid number (${kind})`);
+  return v;
 }
 
-function optionalNumber(obj: Record<string, unknown>, key: string, label: string): number | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`Invalid config: ${label}.${key} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalPositiveInteger(
-  obj: Record<string, unknown>,
-  key: string,
-  label: string,
-): number | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-    throw new Error(`Invalid config: ${label}.${key} must be a positive integer`);
-  }
-  return value;
-}
-
-function optionalNonNegativeInteger(
-  obj: Record<string, unknown>,
-  key: string,
-  label: string,
-): number | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new Error(`Invalid config: ${label}.${key} must be a non-negative integer`);
-  }
-  return value;
-}
-
-function optionalBoolean(obj: Record<string, unknown>, key: string, label: string): boolean | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") {
-    throw new Error(`Invalid config: ${label}.${key} must be a boolean`);
-  }
-  return value;
-}
-
-function optionalHeaders(
-  obj: Record<string, unknown>,
-  key: string,
-  label: string,
-): Record<string, string> | undefined {
-  const value = obj[key];
-  if (value === undefined) return undefined;
-  const record = asRecord(value, `${label}.${key}`);
-  const headers: Record<string, string> = {};
-  for (const [headerKey, headerVal] of Object.entries(record)) {
-    if (typeof headerVal !== "string") {
-      throw new Error(`Invalid config: ${label}.${key}.${headerKey} must be a string`);
-    }
-    headers[headerKey] = headerVal;
-  }
-  return headers;
+function compact<T extends object>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
 }
 
 export function parseConfig(raw: unknown): AppConfig {
   const root = asRecord(raw, "root");
-
-  const logLevelRaw =
-    typeof root.logLevel === "string" ? root.logLevel.trim().toLowerCase() : "info";
-  const logLevel: LogLevel =
-    logLevelRaw === "debug" ||
-    logLevelRaw === "info" ||
-    logLevelRaw === "warn" ||
-    logLevelRaw === "error"
-      ? logLevelRaw
-      : (() => {
-          throw new Error(`Invalid config: logLevel must be debug, info, warn, or error`);
-        })();
+  const logLevel = (typeof root.logLevel === "string" ? root.logLevel.trim().toLowerCase() : "info") as LogLevel;
+  if (!LOG_LEVELS.has(logLevel)) fail("logLevel must be debug, info, warn, or error");
 
   const qqObj = asRecord(root.qq, "qq");
-  const qq = {
-    appId: requiredString(qqObj, "appId", "qq"),
-    appSecret: requiredString(qqObj, "appSecret", "qq"),
-  };
-
-  const deepseekObj = asRecord(root.deepseek, "deepseek");
-  const deepseek = {
-    apiKey: requiredString(deepseekObj, "apiKey", "deepseek"),
-  };
-
-  const providersObj = asRecord(root.providers, "providers");
+  const dsObj = asRecord(root.deepseek, "deepseek");
   const providers: Record<string, ProviderConfig> = {};
-  for (const [name, rawProvider] of Object.entries(providersObj)) {
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      throw new Error("Invalid config: provider name must not be empty");
-    }
-    const label = `providers.${trimmedName}`;
-    const pObj = asRecord(rawProvider, label);
-    const protocol = requiredString(pObj, "protocol", label);
+
+  for (const [rawName, rawP] of Object.entries(asRecord(root.providers, "providers"))) {
+    const name = rawName.trim();
+    if (!name) fail("provider name must not be empty");
+    const label = `providers.${name}`;
+    const p = asRecord(rawP, label);
+    const protocol = str(p, "protocol", label)!;
     if (protocol !== "openai-responses" && protocol !== "google") {
-      throw new Error(
-        `Invalid config: ${label}.protocol must be "openai-responses" or "google" (got "${protocol}")`,
-      );
+      fail(`${label}.protocol must be "openai-responses" or "google" (got "${protocol}")`);
     }
-
-    const baseURL = optionalString(pObj, "baseURL", label);
-    const apiKey = requiredString(pObj, "apiKey", label);
-    const headers = optionalHeaders(pObj, "headers", label);
-    const timeoutMs = optionalPositiveInteger(pObj, "timeoutMs", label);
-
-    providers[trimmedName] = {
+    let headers: Record<string, string> | undefined;
+    if (p.headers !== undefined) {
+      headers = {};
+      for (const [hk, hv] of Object.entries(asRecord(p.headers, `${label}.headers`))) {
+        if (typeof hv !== "string") fail(`${label}.headers.${hk} must be a string`);
+        headers[hk] = hv;
+      }
+    }
+    providers[name] = compact<ProviderConfig>({
       protocol,
-      apiKey,
-      ...(baseURL !== undefined ? { baseURL } : {}),
-      ...(headers !== undefined ? { headers } : {}),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    };
+      apiKey: str(p, "apiKey", label)!,
+      baseURL: str(p, "baseURL", label, false),
+      headers,
+      timeoutMs: num(p, "timeoutMs", label, "posInt"),
+    });
   }
+  if (!Object.keys(providers).length) fail("providers must define at least one provider");
 
-  if (Object.keys(providers).length === 0) {
-    throw new Error("Invalid config: providers must define at least one provider");
-  }
-
-  const modelsObj = asRecord(root.models, "models");
   const models: Record<string, ModelEntryConfig> = {};
-  for (const [alias, rawModel] of Object.entries(modelsObj)) {
-    const trimmedAlias = alias.trim();
-    if (!trimmedAlias || /\s/.test(trimmedAlias)) {
-      throw new Error(`Invalid config: model alias "${alias}" must not be empty or contain whitespace`);
-    }
-    const label = `models.${trimmedAlias}`;
-    const mObj = asRecord(rawModel, label);
-    const provider = requiredString(mObj, "provider", label);
-    if (!providers[provider]) {
-      throw new Error(`Invalid config: ${label}.provider references unknown provider "${provider}"`);
-    }
-    const model = requiredString(mObj, "model", label);
-    const temperature = optionalNumber(mObj, "temperature", label);
-    const topP = optionalNumber(mObj, "topP", label);
-    const maxOutputTokens = optionalPositiveInteger(mObj, "maxOutputTokens", label);
-    const reasoningEffortRaw = optionalString(mObj, "reasoningEffort", label);
-    if (
-      reasoningEffortRaw !== undefined &&
-      !REASONING_EFFORTS.has(reasoningEffortRaw as ReasoningEffort)
-    ) {
-      throw new Error(
-        `Invalid config: ${label}.reasoningEffort must be one of none, low, medium, high, max`,
-      );
-    }
-    const thinkingLevelRaw = optionalString(mObj, "thinkingLevel", label);
-    if (
-      thinkingLevelRaw !== undefined &&
-      !GOOGLE_THINKING_LEVELS.has(thinkingLevelRaw as GoogleThinkingLevel)
-    ) {
-      throw new Error(
-        `Invalid config: ${label}.thinkingLevel must be one of minimal, low, medium, high, xhigh`,
-      );
-    }
-    const thinkingBudget = optionalNonNegativeInteger(mObj, "thinkingBudget", label);
-    const includeThoughts = optionalBoolean(mObj, "includeThoughts", label);
+  for (const [rawAlias, rawM] of Object.entries(asRecord(root.models, "models"))) {
+    const alias = rawAlias.trim();
+    if (!alias || /\s/.test(alias)) fail(`model alias "${rawAlias}" must not be empty or contain whitespace`);
+    const label = `models.${alias}`;
+    const m = asRecord(rawM, label);
+    const provider = str(m, "provider", label)!;
+    if (!providers[provider]) fail(`${label}.provider references unknown provider "${provider}"`);
 
-    models[trimmedAlias] = {
+    const reasoningEffort = str(m, "reasoningEffort", label, false) as ReasoningEffort | undefined;
+    if (reasoningEffort && !REASONING_EFFORTS.has(reasoningEffort)) fail(`${label}.reasoningEffort is invalid`);
+    const thinkingLevel = str(m, "thinkingLevel", label, false) as GoogleThinkingLevel | undefined;
+    if (thinkingLevel && !THINKING_LEVELS.has(thinkingLevel)) {
+      fail(`${label}.thinkingLevel must be one of minimal, low, medium, high, xhigh`);
+    }
+    if (m.includeThoughts !== undefined && typeof m.includeThoughts !== "boolean") {
+      fail(`${label}.includeThoughts must be a boolean`);
+    }
+
+    models[alias] = compact({
       provider,
-      model,
-      ...(temperature !== undefined ? { temperature } : {}),
-      ...(topP !== undefined ? { topP } : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-      ...(reasoningEffortRaw !== undefined
-        ? { reasoningEffort: reasoningEffortRaw as ReasoningEffort }
-        : {}),
-      ...(thinkingLevelRaw !== undefined
-        ? { thinkingLevel: thinkingLevelRaw as GoogleThinkingLevel }
-        : {}),
-      ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
-      ...(includeThoughts !== undefined ? { includeThoughts } : {}),
-    };
+      model: str(m, "model", label)!,
+      temperature: num(m, "temperature", label, "finite"),
+      topP: num(m, "topP", label, "finite"),
+      maxOutputTokens: num(m, "maxOutputTokens", label, "posInt"),
+      reasoningEffort,
+      thinkingLevel,
+      thinkingBudget: num(m, "thinkingBudget", label, "nonNegInt"),
+      includeThoughts: m.includeThoughts,
+    });
   }
+  if (!Object.keys(models).length) fail("models must define at least one model");
 
-  if (Object.keys(models).length === 0) {
-    throw new Error("Invalid config: models must define at least one model");
-  }
+  const defaultModel = str(root, "defaultModel", "root")!;
+  if (!models[defaultModel]) fail(`defaultModel "${defaultModel}" is not defined in models`);
+  const consolidationModel = str(root, "consolidationModel", "root", false);
+  if (consolidationModel && !models[consolidationModel]) fail(`consolidationModel "${consolidationModel}" is not defined in models`);
 
-  const defaultModel = requiredString(root, "defaultModel", "root");
-  if (!models[defaultModel]) {
-    throw new Error(`Invalid config: defaultModel "${defaultModel}" is not defined in models`);
-  }
-
-  const consolidationModel = optionalString(root, "consolidationModel", "root");
-  if (consolidationModel !== undefined && !models[consolidationModel]) {
-    throw new Error(
-      `Invalid config: consolidationModel "${consolidationModel}" is not defined in models`,
-    );
-  }
-
-  return {
+  return compact({
     logLevel,
-    qq,
-    deepseek,
+    qq: { appId: str(qqObj, "appId", "qq")!, appSecret: str(qqObj, "appSecret", "qq")! },
+    deepseek: { apiKey: str(dsObj, "apiKey", "deepseek")! },
     providers,
     models,
     defaultModel,
-    ...(consolidationModel !== undefined ? { consolidationModel } : {}),
-  };
+    consolidationModel,
+  });
 }
 
 export function loadConfig(configPath: string = DEFAULT_CONFIG_PATH): AppConfig {
@@ -294,26 +158,13 @@ export function loadConfig(configPath: string = DEFAULT_CONFIG_PATH): AppConfig 
   try {
     rawText = readFileSync(configPath, "utf8");
   } catch (err) {
-    if (
-      typeof err === "object" &&
-      err !== null &&
-      "code" in err &&
-      (err as { code?: string }).code === "ENOENT"
-    ) {
-      throw new Error(
-        `Config file not found at ${configPath}. Create it based on config.example.json.`,
-        { cause: err },
-      );
-    }
+    if (isEnoent(err)) throw new Error(`Config file not found at ${configPath}. Create it based on config.example.json.`, { cause: err });
     throw err;
   }
-
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    return parseConfig(JSON.parse(rawText));
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Invalid config:")) throw err;
     throw new Error(`Failed to parse JSON config at ${configPath}`, { cause: err });
   }
-
-  return parseConfig(parsed);
 }

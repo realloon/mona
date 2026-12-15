@@ -10,98 +10,68 @@ export interface CronSchedulerOptions {
   now?: () => Date;
 }
 
-const DEFAULT_TICK_INTERVAL_MS = 5_000;
-
 export class CronScheduler {
-  private readonly store: ScheduleStore;
-  private readonly onTrigger: (job: ScheduleJob, triggeredAt: Date) => Promise<void>;
-  private readonly logger: QQGatewayLogger;
-  private readonly tickIntervalMs: number;
-  private readonly now: () => Date;
-
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly runningJobIds = new Set<string>();
 
-  constructor(options: CronSchedulerOptions) {
-    this.store = options.store;
-    this.onTrigger = options.onTrigger;
-    this.logger = options.logger;
-    this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
-    this.now = options.now ?? (() => new Date());
-  }
+  constructor(private readonly opts: CronSchedulerOptions) {}
 
   start(): void {
     if (this.timer) return;
-    this.logger.info(`[scheduler] Started (interval=${this.tickIntervalMs}ms)`);
+    const interval = this.opts.tickIntervalMs ?? 5_000;
+    this.opts.logger.info(`[scheduler] Started (interval=${interval}ms)`);
     void this.tick();
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.tickIntervalMs);
+    this.timer = setInterval(() => void this.tick(), interval);
   }
 
   stop(): void {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
-    this.logger.info("[scheduler] Stopped.");
+    this.opts.logger.info("[scheduler] Stopped.");
   }
 
-  async tick(date: Date = this.now()): Promise<void> {
+  async tick(date: Date = this.opts.now?.() ?? new Date()): Promise<void> {
     let jobs: ScheduleJob[];
     try {
-      jobs = await this.store.list();
+      jobs = await this.opts.store.list();
     } catch (err) {
-      this.logger.error("[scheduler] Failed to load schedules", err);
+      this.opts.logger.error("[scheduler] Failed to load schedules", err);
       return;
     }
-
     if (jobs.length === 0) return;
 
     const minuteKey = formatLocalMinuteKey(date);
     const nowMs = date.getTime();
-    const dueJobs: ScheduleJob[] = [];
-
-    for (const job of jobs) {
-      if (this.runningJobIds.has(job.id)) {
-        continue;
-      }
-
+    const dueJobs = jobs.filter((job) => {
+      if (this.runningJobIds.has(job.id)) return false;
       if (job.kind === "once") {
         const runAtMs = Date.parse(job.runAt);
-        if (Number.isFinite(runAtMs) && nowMs >= runAtMs) {
-          dueJobs.push(job);
-        }
-        continue;
+        return Number.isFinite(runAtMs) && nowMs >= runAtMs;
       }
-
-      if (job.lastRunMinute === minuteKey) {
-        continue;
-      }
-
+      if (job.lastRunMinute === minuteKey) return false;
       try {
-        const parsed = parseCron(job.cron);
-        if (matchesCron(parsed, date)) {
-          dueJobs.push(job);
-        }
+        return matchesCron(parseCron(job.cron), date);
       } catch (err) {
-        this.logger.warn(`[scheduler] Skipping invalid cron for job ${job.id}: ${job.cron}`, err);
+        this.opts.logger.warn(`[scheduler] Skipping invalid cron for job ${job.id}: ${job.cron}`, err);
+        return false;
       }
-    }
+    });
 
     await Promise.all(
       dueJobs.map(async (job) => {
         this.runningJobIds.add(job.id);
         try {
           if (job.kind === "once") {
-            await this.store.delete(job.id);
-            this.logger.info(`[scheduler] Triggering one-shot job ${job.id} for ${job.openid}`);
+            await this.opts.store.delete(job.id);
+            this.opts.logger.info(`[scheduler] Triggering one-shot job ${job.id} for ${job.openid}`);
           } else {
-            await this.store.markRan(job.id, minuteKey);
-            this.logger.info(`[scheduler] Triggering job ${job.id} (${job.cron}) for ${job.openid}`);
+            await this.opts.store.markRan(job.id, minuteKey);
+            this.opts.logger.info(`[scheduler] Triggering job ${job.id} (${job.cron}) for ${job.openid}`);
           }
-          await this.onTrigger(job, date);
+          await this.opts.onTrigger(job, date);
         } catch (err) {
-          this.logger.error(`[scheduler] Job ${job.id} failed`, err);
+          this.opts.logger.error(`[scheduler] Job ${job.id} failed`, err);
         } finally {
           this.runningJobIds.delete(job.id);
         }

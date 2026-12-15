@@ -21,72 +21,41 @@ async function main(): Promise<void> {
   const logger = createLogger(config.logLevel);
   const tools = createDefaultTools();
   const models = new ModelRegistry(config);
-
-  const tokenManager = new QQTokenManager({
-    appId: config.qq.appId,
-    appSecret: config.qq.appSecret,
-    logger,
-  });
-
+  const tokenManager = new QQTokenManager({ appId: config.qq.appId, appSecret: config.qq.appSecret, logger });
   const apiClient = new QQApiClient({ tokenManager, logger });
-
-  const deepseek = new DeepSeekClient({
-    apiKey: config.deepseek.apiKey,
-  });
+  const deepseek = new DeepSeekClient({ apiKey: config.deepseek.apiKey });
 
   const sessionStore = new SessionStore();
   await mkdir(join(sessionStore.monaHome, "notes"), { recursive: true });
   const scheduleStore = new ScheduleStore({ monaHome: sessionStore.monaHome });
+  const gateway = new QQGateway({ tokenManager, apiClient, intents: Intents.GROUP_AND_C2C_EVENT, logger });
 
-  const gateway = new QQGateway({
-    tokenManager,
-    apiClient,
-    intents: Intents.GROUP_AND_C2C_EVENT,
-    logger,
-  });
-
-  const executorOptions = {
-    apiClient,
-    models,
-    deepseek,
-    sessionStore,
-    scheduleStore,
-    workspace: sessionStore.monaHome,
-    tools,
-    logger,
-  };
-
-  registerC2CChatHandler({
-    ...executorOptions,
-    gateway,
-  });
+  const executorOptions = { apiClient, models, deepseek, sessionStore, scheduleStore, workspace: sessionStore.monaHome, tools, logger };
+  registerC2CChatHandler({ ...executorOptions, gateway });
 
   const scheduler = new CronScheduler({
     store: scheduleStore,
     logger,
     onTrigger: (job, triggeredAt) => runScheduledJob(executorOptions, job, triggeredAt),
   });
-
-  const consolidationModel = models.getConsolidationModel();
   const memoryScheduler = new MemoryConsolidationScheduler({
-    model: consolidationModel.model,
+    model: models.getConsolidationModel().model,
     monaHome: sessionStore.monaHome,
     logger,
   });
 
-  const shutdown = (signal: string) => {
-    logger.info(`[main] Received ${signal}, shutting down...`);
-    memoryScheduler.stop();
-    scheduler.stop();
-    gateway.stop();
-  };
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => {
+      logger.info(`[main] Received ${sig}, shutting down...`);
+      memoryScheduler.stop();
+      scheduler.stop();
+      gateway.stop();
+    });
+  }
 
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-
-  const defaultModel = models.getModel();
+  const def = models.getModel();
   logger.info(
-    `[main] Starting Mona QQ Bot (default=${defaultModel.name} [${defaultModel.provider}/${defaultModel.modelId}], models=${models.listModels().length}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
+    `[main] Starting Mona QQ Bot (default=${def.name} [${def.provider}/${def.modelId}], models=${models.listModels().length}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
   );
   try {
     await syncC2CCommandPanel(apiClient, logger);

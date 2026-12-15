@@ -1,40 +1,20 @@
 import { mkdir } from "node:fs/promises";
 import { basename, extname } from "node:path";
-import { parseObject, rejectUnknownProperties, requiredString } from "./args.ts";
-import type { ToolCall, ToolDefinition } from "./types.ts";
+import { parseObject, requiredString, type ToolCall, type ToolDefinition } from "./args.ts";
 
 export const RUN_TOOL_NAME = "run";
 const MAX_OUTPUT_BYTES = 50 * 1024;
-const DEFAULT_RUN_TIMEOUT_MS = 120_000;
 
-interface ShellSpec {
-  path: string;
-  arg: string;
-  dialect: string;
-}
-
-function resolveShell(): ShellSpec {
-  const envShell = process.env.SHELL?.trim();
-  if (envShell) {
-    const base = basename(envShell);
-    const ext = extname(base);
-    const dialect = (ext ? base.slice(0, -ext.length) : base).toLowerCase();
-    return { path: envShell, arg: "-c", dialect };
-  }
-
-  return { path: "/bin/sh", arg: "-c", dialect: "sh" };
-}
-
-const shellSpec = resolveShell();
+const shellPath = process.env.SHELL?.trim() || "/bin/sh";
+const shellBase = basename(shellPath);
+const shellDialect = (extname(shellBase) ? shellBase.slice(0, -extname(shellBase).length) : shellBase).toLowerCase();
 
 export const runToolDefinition: ToolDefinition = {
   name: RUN_TOOL_NAME,
-  description: `Run a shell command non-interactively using ${shellSpec.dialect} (avoid prompts, disable pagers, and do not leave processes hanging). Appends [exit code N]; check it and investigate failures.`,
+  description: `Run a shell command non-interactively using ${shellDialect} (avoid prompts, disable pagers, and do not leave processes hanging). Appends [exit code N]; check it and investigate failures.`,
   parameters: {
     type: "object",
-    properties: {
-      command: { type: "string", description: "The shell command to execute." },
-    },
+    properties: { command: { type: "string", description: "The shell command to execute." } },
     required: ["command"],
     additionalProperties: false,
   },
@@ -45,37 +25,17 @@ export async function executeRunTool(
   workingDirectory: string,
   options?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<string> {
-  const root = parseObject(call.arguments, RUN_TOOL_NAME);
-  rejectUnknownProperties(root, RUN_TOOL_NAME, ["command"]);
+  const root = parseObject(call.arguments, RUN_TOOL_NAME, ["command"]);
   const command = requiredString(root, RUN_TOOL_NAME, "command");
-
   await mkdir(workingDirectory, { recursive: true });
 
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
-  const proc = Bun.spawn([shellSpec.path, shellSpec.arg, command], {
-    cwd: workingDirectory,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const timeoutMs = options?.timeoutMs ?? 120_000;
+  const proc = Bun.spawn([shellPath, "-c", command], { cwd: workingDirectory, stdout: "pipe", stderr: "pipe" });
+  const killSafe = () => { try { proc.kill(); } catch {} };
 
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      // Process may have already exited
-    }
-  }, timeoutMs);
-
-  const onAbort = () => {
-    try {
-      proc.kill();
-    } catch {
-      // Ignore kill errors
-    }
-  };
-  options?.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => { timedOut = true; killSafe(); }, timeoutMs);
+  options?.signal?.addEventListener("abort", killSafe, { once: true });
 
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
@@ -83,38 +43,28 @@ export async function executeRunTool(
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    if (options?.signal?.aborted) throw new Error("command execution aborted");
 
-    if (options?.signal?.aborted) {
-      throw new Error("command execution aborted");
-    }
-
-    const raw = `${stdout}${stderr}`.trimEnd();
-    const output = truncateOutput(raw);
-    const statusLine = timedOut
+    const output = truncateOutput(`${stdout}${stderr}`.trimEnd());
+    const status = timedOut
       ? `[command timed out after ${Math.round(timeoutMs / 1000)}s; exit code ${exitCode}]`
       : `[exit code ${exitCode}]`;
-
-    return output ? `${output}\n${statusLine}` : statusLine;
+    return output ? `${output}\n${status}` : status;
   } finally {
     clearTimeout(timer);
-    options?.signal?.removeEventListener("abort", onAbort);
+    options?.signal?.removeEventListener("abort", killSafe);
   }
 }
 
 export function truncateOutput(text: string, maxBytes = MAX_OUTPUT_BYTES): string {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
-    return text;
-  }
-
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
   let remaining = maxBytes;
-  let endIndex = 0;
-
+  let end = 0;
   for (const ch of text) {
-    const byteLen = Buffer.byteLength(ch, "utf8");
-    if (byteLen > remaining) break;
-    remaining -= byteLen;
-    endIndex += ch.length;
+    const len = Buffer.byteLength(ch, "utf8");
+    if (len > remaining) break;
+    remaining -= len;
+    end += ch.length;
   }
-
-  return `${text.slice(0, endIndex)}\n[output truncated; exceeded ${Math.round(maxBytes / 1024)} KB limit]`;
+  return `${text.slice(0, end)}\n[output truncated; exceeded ${Math.round(maxBytes / 1024)} KB limit]`;
 }

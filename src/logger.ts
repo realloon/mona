@@ -1,36 +1,21 @@
+import type { LogLevel } from "./config.ts";
 import type { QQGatewayLogger } from "./qq/gateway.ts";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
+export type { LogLevel };
 
-const LEVEL_PRIORITY: Record<LogLevel, number> = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40,
-};
+const PRIORITY: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
 export function createLogger(level: LogLevel = "info"): QQGatewayLogger {
-  const minPriority = LEVEL_PRIORITY[level];
-
-  const write = (
-    target: LogLevel,
-    fn: (...args: unknown[]) => void,
-    message: string,
-    meta?: unknown,
-  ) => {
-    if (LEVEL_PRIORITY[target] < minPriority) return;
-    const prefix = `${new Date().toISOString()} [${target.toUpperCase()}]`;
-    if (meta !== undefined) {
-      fn(`${prefix} ${message}`, meta);
-    } else {
-      fn(`${prefix} ${message}`);
-    }
+  const min = PRIORITY[level];
+  const emit = (target: LogLevel, fn: (...args: unknown[]) => void) => (message: string, meta?: unknown) => {
+    if (PRIORITY[target] < min) return;
+    const line = `${new Date().toISOString()} [${target.toUpperCase()}] ${message}`;
+    meta !== undefined ? fn(line, meta) : fn(line);
   };
-
   return {
-    debug: (msg, meta) => write("debug", console.debug, msg, meta),
-    info: (msg, meta) => write("info", console.log, msg, meta),
-    warn: (msg, meta) => write("warn", console.warn, msg, meta),
-    error: (msg, meta) => write("error", console.error, msg, meta),
+    debug: emit("debug", console.debug),
+    info: emit("info", console.log),
+    warn: emit("warn", console.warn),
+    error: emit("error", console.error),
   };
 }

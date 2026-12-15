@@ -12,67 +12,41 @@ export interface MemoryConsolidationSchedulerOptions {
   now?: () => Date;
 }
 
-const DEFAULT_CONSOLIDATION_CRON = "0 4 * * *";
-const DEFAULT_TICK_INTERVAL_MS = 30_000;
-
 export class MemoryConsolidationScheduler {
-  private readonly model: LanguageModel;
-  private readonly monaHome: string;
-  private readonly logger: QQGatewayLogger;
   private readonly cron: ParsedCron;
-  private readonly tickIntervalMs: number;
-  private readonly now: () => Date;
-
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRunMinute: string | null = null;
   private running = false;
 
-  constructor(options: MemoryConsolidationSchedulerOptions) {
-    this.model = options.model;
-    this.monaHome = options.monaHome;
-    this.logger = options.logger;
-    this.cron = parseCron(options.cronExpression ?? DEFAULT_CONSOLIDATION_CRON);
-    this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
-    this.now = options.now ?? (() => new Date());
+  constructor(private readonly opts: MemoryConsolidationSchedulerOptions) {
+    this.cron = parseCron(opts.cronExpression ?? "0 4 * * *");
   }
 
   start(): void {
     if (this.timer) return;
-    this.logger.info(
-      `[memory] Daily consolidation scheduler started (cron="${this.cron.expression}")`,
-    );
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.tickIntervalMs);
+    this.opts.logger.info(`[memory] Daily consolidation scheduler started (cron="${this.cron.expression}")`);
+    this.timer = setInterval(() => void this.tick(), this.opts.tickIntervalMs ?? 30_000);
   }
 
   stop(): void {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
-    this.logger.info("[memory] Daily consolidation scheduler stopped.");
+    this.opts.logger.info("[memory] Daily consolidation scheduler stopped.");
   }
 
-  async tick(date: Date = this.now()): Promise<boolean> {
-    if (this.running) return false;
-    if (!matchesCron(this.cron, date)) return false;
-
+  async tick(date: Date = this.opts.now?.() ?? new Date()): Promise<boolean> {
+    if (this.running || !matchesCron(this.cron, date)) return false;
     const minuteKey = formatLocalMinuteKey(date);
     if (this.lastRunMinute === minuteKey) return false;
 
     this.lastRunMinute = minuteKey;
     this.running = true;
-
     try {
-      await consolidateMemory({
-        model: this.model,
-        monaHome: this.monaHome,
-        logger: this.logger,
-        now: () => date,
-      });
+      await consolidateMemory({ model: this.opts.model, monaHome: this.opts.monaHome, logger: this.opts.logger, now: () => date });
       return true;
     } catch (err) {
-      this.logger.error("[memory] Scheduled consolidation failed", err);
+      this.opts.logger.error("[memory] Scheduled consolidation failed", err);
       return false;
     } finally {
       this.running = false;

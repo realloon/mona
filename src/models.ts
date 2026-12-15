@@ -1,10 +1,4 @@
-import {
-  createGoogle,
-  createOpenAIResponses,
-  type GoogleProvider,
-  type LanguageModel,
-  type OpenAIResponsesProvider,
-} from "./ai/index.ts";
+import { createGoogle, createOpenAIResponses, type LanguageModel } from "./ai/index.ts";
 import type { AppConfig, ProviderConfig } from "./config.ts";
 
 export interface RegisteredModelInfo {
@@ -18,98 +12,44 @@ export interface RegisteredModel extends RegisteredModelInfo {
   model: LanguageModel;
 }
 
-export interface CreateModelRegistryOptions {
-  fetchFn?: typeof fetch;
-}
-
 export class ModelRegistry {
   readonly defaultModelName: string;
   readonly consolidationModelName: string;
   private readonly entries = new Map<string, RegisteredModel>();
 
-  constructor(config: AppConfig, options: CreateModelRegistryOptions = {}) {
-    const providerInstances = new Map<
-      string,
-      | { protocol: "openai-responses"; factory: OpenAIResponsesProvider }
-      | { protocol: "google"; factory: GoogleProvider }
-    >();
+  constructor(config: AppConfig, options: { fetchFn?: typeof fetch } = {}) {
+    const factories = new Map<string, { protocol: ProviderConfig["protocol"]; create: (id: string, cfg: AppConfig["models"][string]) => LanguageModel }>();
 
-    for (const [providerName, providerConfig] of Object.entries(config.providers)) {
-      if (providerConfig.protocol === "openai-responses") {
-        providerInstances.set(providerName, {
-          protocol: "openai-responses",
-          factory: createOpenAIResponses({
-            name: providerName,
-            baseURL: providerConfig.baseURL,
-            apiKey: providerConfig.apiKey,
-            headers: providerConfig.headers,
-            timeoutMs: providerConfig.timeoutMs,
-            fetchFn: options.fetchFn,
-          }),
-        });
+    for (const [name, p] of Object.entries(config.providers)) {
+      const common = { name, baseURL: p.baseURL, apiKey: p.apiKey, headers: p.headers, timeoutMs: p.timeoutMs, fetchFn: options.fetchFn };
+      if (p.protocol === "openai-responses") {
+        const provider = createOpenAIResponses(common);
+        factories.set(name, { protocol: p.protocol, create: (id, m) => provider(id, m) });
       } else {
-        providerInstances.set(providerName, {
-          protocol: "google",
-          factory: createGoogle({
-            name: providerName,
-            baseURL: providerConfig.baseURL,
-            apiKey: providerConfig.apiKey,
-            headers: providerConfig.headers,
-            timeoutMs: providerConfig.timeoutMs,
-            fetchFn: options.fetchFn,
-          }),
-        });
+        const provider = createGoogle(common);
+        factories.set(name, { protocol: p.protocol, create: (id, m) => provider(id, m) });
       }
     }
 
-    for (const [alias, modelConfig] of Object.entries(config.models)) {
-      const providerEntry = providerInstances.get(modelConfig.provider);
-      if (!providerEntry) {
-        throw new Error(`Unknown provider "${modelConfig.provider}" for model "${alias}"`);
-      }
-
-      const model =
-        providerEntry.protocol === "openai-responses"
-          ? providerEntry.factory(modelConfig.model, {
-              temperature: modelConfig.temperature,
-              topP: modelConfig.topP,
-              maxOutputTokens: modelConfig.maxOutputTokens,
-              reasoningEffort: modelConfig.reasoningEffort,
-            })
-          : providerEntry.factory(modelConfig.model, {
-              temperature: modelConfig.temperature,
-              topP: modelConfig.topP,
-              maxOutputTokens: modelConfig.maxOutputTokens,
-              reasoningEffort: modelConfig.reasoningEffort,
-              thinkingLevel: modelConfig.thinkingLevel,
-              thinkingBudget: modelConfig.thinkingBudget,
-              includeThoughts: modelConfig.includeThoughts,
-            });
-
+    for (const [alias, m] of Object.entries(config.models)) {
+      const f = factories.get(m.provider);
+      if (!f) throw new Error(`Unknown provider "${m.provider}" for model "${alias}"`);
       this.entries.set(alias, {
         name: alias,
-        provider: modelConfig.provider,
-        protocol: providerEntry.protocol,
-        modelId: modelConfig.model,
-        model,
+        provider: m.provider,
+        protocol: f.protocol,
+        modelId: m.model,
+        model: f.create(m.model, m),
       });
     }
 
-    if (!this.entries.has(config.defaultModel)) {
-      throw new Error(`Default model "${config.defaultModel}" is not registered`);
-    }
-
+    if (!this.entries.has(config.defaultModel)) throw new Error(`Default model "${config.defaultModel}" is not registered`);
     this.defaultModelName = config.defaultModel;
     this.consolidationModelName = config.consolidationModel ?? config.defaultModel;
   }
 
   listModels(): RegisteredModelInfo[] {
-    return Array.from(this.entries.values()).map(({ name, provider, protocol, modelId }) => ({
-      name,
-      provider,
-      protocol,
-      modelId,
-    }));
+    return Array.from(this.entries.values(), ({ name, provider, protocol, modelId }) => ({ name, provider, protocol, modelId }));
   }
 
   hasModel(name: string): boolean {
@@ -118,18 +58,12 @@ export class ModelRegistry {
 
   getModel(name: string = this.defaultModelName): RegisteredModel {
     const entry = this.entries.get(name);
-    if (!entry) {
-      throw new Error(`Unknown model: ${name}`);
-    }
+    if (!entry) throw new Error(`Unknown model: ${name}`);
     return entry;
   }
 
   resolveModel(preferredName?: string): RegisteredModel {
-    if (preferredName) {
-      const found = this.entries.get(preferredName);
-      if (found) return found;
-    }
-    return this.getModel(this.defaultModelName);
+    return (preferredName && this.entries.get(preferredName)) || this.getModel(this.defaultModelName);
   }
 
   getConsolidationModel(): RegisteredModel {
