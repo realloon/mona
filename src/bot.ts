@@ -110,13 +110,68 @@ function isFenceClose(line: string, fence: { char: "`" | "~"; length: number }):
   return marker[0] === fence.char && marker.length >= fence.length;
 }
 
+const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
+const HEADING_RE = /^ {0,3}#{1,6}[ \t]+/;
+const BLOCKQUOTE_RE = /^[ \t]*>/;
+const TABLE_ROW_RE = /^[ \t]*\|/;
+const HR_RE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+
+function shouldKeepSingleNewlineTogether(units: readonly string[]): boolean {
+  if (units.some((u) => LIST_ITEM_RE.test(u) || TABLE_ROW_RE.test(u) || HR_RE.test(u))) {
+    return true;
+  }
+  if (HEADING_RE.test(units[0]!)) {
+    return true;
+  }
+  if (units.every((u) => BLOCKQUOTE_RE.test(u))) {
+    return true;
+  }
+  return false;
+}
+
+function splitFenceAwareUnits(lines: readonly string[]): string[] {
+  const units: string[] = [];
+  let fence: { char: "`" | "~"; length: number } | null = null;
+  let fenceLines: string[] = [];
+
+  for (const line of lines) {
+    if (fence) {
+      fenceLines.push(line);
+      if (isFenceClose(line, fence)) {
+        units.push(fenceLines.join("\n").trimEnd());
+        fence = null;
+        fenceLines = [];
+      }
+      continue;
+    }
+
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      fence = opened;
+      fenceLines = [line];
+      continue;
+    }
+
+    const trimmedLine = line.trimEnd();
+    if (trimmedLine.trim().length > 0) {
+      units.push(trimmedLine);
+    }
+  }
+
+  if (fenceLines.length > 0) {
+    units.push(fenceLines.join("\n").trimEnd());
+  }
+
+  return units;
+}
+
 export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   if (maxBubbles <= 1) return [trimmed];
 
   const lines = trimmed.split(/\r?\n/);
-  const segments: string[] = [];
+  const paragraphs: string[] = [];
   let current: string[] = [];
   let fence: { char: "`" | "~"; length: number } | null = null;
 
@@ -131,7 +186,7 @@ export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES):
 
     if (line.trim().length === 0) {
       if (current.length > 0) {
-        segments.push(current.join("\n").trimEnd());
+        paragraphs.push(current.join("\n").trimEnd());
         current = [];
       }
       continue;
@@ -145,14 +200,22 @@ export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES):
   }
 
   if (current.length > 0) {
-    segments.push(current.join("\n").trimEnd());
+    paragraphs.push(current.join("\n").trimEnd());
   }
 
-  if (segments.length <= 1 || segments.length > maxBubbles) {
+  if (paragraphs.length > maxBubbles) {
+    return [trimmed];
+  }
+  if (paragraphs.length > 1) {
+    return paragraphs;
+  }
+
+  const units = splitFenceAwareUnits(lines);
+  if (units.length <= 1 || units.length > maxBubbles || shouldKeepSingleNewlineTogether(units)) {
     return [trimmed];
   }
 
-  return segments;
+  return units;
 }
 
 function formatModelListLines(models: ModelRegistry, currentName?: string): string {

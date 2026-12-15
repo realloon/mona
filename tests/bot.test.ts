@@ -1187,27 +1187,42 @@ describe("QQGateway + C2C multi-model chat handler", () => {
     gateway.stop();
   });
 
-  test("splitReplyBubbles splits on a single fence-external blank line and preserves code fences and long replies", () => {
+  test("splitReplyBubbles splits two-part replies on blank or single newline while preserving code fences, lists, and long replies", () => {
     expect(splitReplyBubbles("先睡吧\n\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
     expect(splitReplyBubbles("先睡吧\r\n\r\n\r\n明早我叫你")).toEqual(["先睡吧", "明早我叫你"]);
+    expect(splitReplyBubbles("早安呀\n今天降温了记得多穿点")).toEqual([
+      "早安呀",
+      "今天降温了记得多穿点",
+    ]);
 
     expect(splitReplyBubbles("第一段\n\n第二段\n\n第三段")).toEqual([
       "第一段\n\n第二段\n\n第三段",
     ]);
+    expect(splitReplyBubbles("第一行\n第二行\n第三行")).toEqual(["第一行\n第二行\n第三行"]);
 
     const withCode = "代码在这：\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
     expect(splitReplyBubbles(withCode)).toEqual([
       "代码在这：",
       "```ts\nconst a = 1;\n\nconst b = 2;\n```",
     ]);
+    expect(splitReplyBubbles("代码在这：\n```ts\nconst a = 1;\nconst b = 2;\n```")).toEqual([
+      "代码在这：",
+      "```ts\nconst a = 1;\nconst b = 2;\n```",
+    ]);
 
     const onlyCodeWithBlanks = "~~~sh\necho 1\n\necho 2\n\necho 3\n~~~";
     expect(splitReplyBubbles(onlyCodeWithBlanks)).toEqual([onlyCodeWithBlanks]);
 
-    expect(splitReplyBubbles("用 ```foo``` 就行\n\n顺便测一下")).toEqual([
+    expect(splitReplyBubbles("用 ```foo``` 就行\n顺便测一下")).toEqual([
       "用 ```foo``` 就行",
       "顺便测一下",
     ]);
+
+    // Structured Markdown blocks joined by a single newline stay intact
+    expect(splitReplyBubbles("- 苹果\n- 香蕉")).toEqual(["- 苹果\n- 香蕉"]);
+    expect(splitReplyBubbles("1. 先改配置\n2. 再重启")).toEqual(["1. 先改配置\n2. 再重启"]);
+    expect(splitReplyBubbles("## 结论\n可以这样做")).toEqual(["## 结论\n可以这样做"]);
+    expect(splitReplyBubbles("> 第一句\n> 第二句")).toEqual(["> 第一句\n> 第二句"]);
 
     expect(splitReplyBubbles("第一句\n\n第二句", 1)).toEqual(["第一句\n\n第二句"]);
   });
