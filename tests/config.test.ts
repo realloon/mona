@@ -31,12 +31,12 @@ const validRawConfig = {
   },
   providers: {
     deepseek: {
-      protocol: "openai-responses",
+      protocol: "responses",
       baseURL: "https://api.deepseek.com",
       apiKey: "sk-ds",
     },
     google: {
-      protocol: "google",
+      protocol: "gemini",
       apiKey: "goog-key",
     },
   },
@@ -56,7 +56,7 @@ const validRawConfig = {
 };
 
 describe("config and ModelRegistry", () => {
-  test("loads JSON config file and builds ModelRegistry for openai-responses and google", async () => {
+  test("loads JSON config file and builds ModelRegistry for responses and gemini", async () => {
     const dir = await makeTempDir();
     const cfgPath = join(dir, "config.json");
     await writeFile(cfgPath, JSON.stringify(validRawConfig, null, 2), "utf8");
@@ -71,13 +71,13 @@ describe("config and ModelRegistry", () => {
       {
         name: "deepseek-flash",
         provider: "deepseek",
-        protocol: "openai-responses",
+        protocol: "responses",
         modelId: "deepseek-flash",
       },
       {
         name: "gemini-flash",
         provider: "google",
-        protocol: "google",
+        protocol: "gemini",
         modelId: "gemini-2.5-flash",
       },
     ]);
@@ -96,7 +96,7 @@ describe("config and ModelRegistry", () => {
           bad: { protocol: "openai-chat", apiKey: "k" },
         },
       }),
-    ).toThrow('protocol must be "openai-responses" or "google"');
+    ).toThrow('protocol must be "responses" or "gemini"');
 
     expect(() =>
       parseConfig({

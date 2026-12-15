@@ -9,12 +9,12 @@
   },
   "providers": {
     "deepseek": {
-      "protocol": "openai-responses",
+      "protocol": "responses",
       "baseURL": "https://api.deepseek.com",
       "apiKey": ""
     },
     "google": {
-      "protocol": "google",
+      "protocol": "gemini",
       "apiKey": ""
     }
   },

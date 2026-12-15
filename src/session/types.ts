@@ -1,9 +1,9 @@
-import type { AssistantMessage, LanguageModelUsage, TextPart } from "../ai/index.ts";
+import type { AssistantMessage, TextPart, Usage } from "@realloon/ai";
 
 export interface StoredImagePart { type: "image"; path: string; mediaType: string; }
 export type StoredUserContentPart = TextPart | StoredImagePart;
 export type StoredToolResultOutput = string | Array<TextPart | StoredImagePart>;
-export interface StoredToolResultPart { type: "tool-result"; toolCallId: string; toolName: string; output: StoredToolResultOutput; }
+export interface StoredToolResultPart { type: "tool-result"; callId: string; name: string; output: StoredToolResultOutput; }
 
 export interface StoredUserMessage { role: "user"; content: string | StoredUserContentPart[]; }
 export interface StoredToolMessage { role: "tool"; content: StoredToolResultPart[]; }
@@ -24,7 +24,7 @@ export interface SessionUsageRecord {
   responseId: string;
   provider?: string;
   model?: string;
-  usage?: LanguageModelUsage;
+  usage?: Usage;
 }
 
 export type SessionRecord = SessionHeaderRecord | SessionItemRecord | SessionUsageRecord;

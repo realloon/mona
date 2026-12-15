@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "../ai/index.ts";
+import type { Tool as ToolDefinition } from "@realloon/ai";
 import type { StoredToolResultOutput } from "../session/types.ts";
 
 export type { ToolDefinition };

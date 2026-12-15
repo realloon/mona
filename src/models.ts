@@ -1,5 +1,5 @@
-import { createGoogle, createOpenAIResponses, type LanguageModel } from "./ai/index.ts";
-import type { AppConfig, ProviderConfig } from "./config.ts";
+import { createGeminiAPI, createResponsesAPI, type GeminiModelSettings, type Model } from "@realloon/ai";
+import type { AppConfig, ModelEntryConfig, ProviderConfig } from "./config.ts";
 
 export interface RegisteredModelInfo {
   name: string;
@@ -9,7 +9,20 @@ export interface RegisteredModelInfo {
 }
 
 export interface RegisteredModel extends RegisteredModelInfo {
-  model: LanguageModel;
+  model: Model;
+}
+
+function toGeminiSettings(m: ModelEntryConfig): GeminiModelSettings {
+  const base = {
+    temperature: m.temperature,
+    topP: m.topP,
+    maxOutputTokens: m.maxOutputTokens,
+    reasoningEffort: m.reasoningEffort,
+    includeThoughts: m.includeThoughts,
+  };
+  return m.thinkingBudget !== undefined
+    ? { ...base, thinkingBudget: m.thinkingBudget }
+    : { ...base, thinkingLevel: m.thinkingLevel };
 }
 
 export class ModelRegistry {
@@ -18,16 +31,16 @@ export class ModelRegistry {
   private readonly entries = new Map<string, RegisteredModel>();
 
   constructor(config: AppConfig, options: { fetchFn?: typeof fetch } = {}) {
-    const factories = new Map<string, { protocol: ProviderConfig["protocol"]; create: (id: string, cfg: AppConfig["models"][string]) => LanguageModel }>();
+    const factories = new Map<string, { protocol: ProviderConfig["protocol"]; create: (id: string, cfg: ModelEntryConfig) => Model }>();
 
     for (const [name, p] of Object.entries(config.providers)) {
-      const common = { name, baseURL: p.baseURL, apiKey: p.apiKey, headers: p.headers, timeoutMs: p.timeoutMs, fetchFn: options.fetchFn };
-      if (p.protocol === "openai-responses") {
-        const provider = createOpenAIResponses(common);
-        factories.set(name, { protocol: p.protocol, create: (id, m) => provider(id, m) });
+      const common = { name, baseURL: p.baseURL, apiKey: p.apiKey, headers: p.headers, timeoutMs: p.timeoutMs, fetch: options.fetchFn };
+      if (p.protocol === "responses") {
+        const api = createResponsesAPI(common);
+        factories.set(name, { protocol: p.protocol, create: (id, m) => api(id, m) });
       } else {
-        const provider = createGoogle(common);
-        factories.set(name, { protocol: p.protocol, create: (id, m) => provider(id, m) });
+        const api = createGeminiAPI(common);
+        factories.set(name, { protocol: p.protocol, create: (id, m) => api(id, toGeminiSettings(m)) });
       }
     }
 

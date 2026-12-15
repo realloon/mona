@@ -71,12 +71,12 @@ function makeTestRegistry(fetchFn: typeof fetch): ModelRegistry {
     deepseek: { apiKey: "sk-test" },
     providers: {
       deepseek: {
-        protocol: "openai-responses",
+        protocol: "responses",
         baseURL: "https://api.deepseek.com",
         apiKey: "sk-test",
       },
       google: {
-        protocol: "google",
+        protocol: "gemini",
         apiKey: "goog-test",
       },
     },

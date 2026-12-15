@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { generateText, type LanguageModel } from "../ai/index.ts";
+import { generate, type Model } from "@realloon/ai";
 import { readTextOrNull, writeAtomic } from "../fs.ts";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import { formatLocalDate } from "../schedule/cron.ts";
@@ -8,7 +8,7 @@ import { DEFAULT_MONA_HOME } from "../session/store.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "./notes.ts";
 
 export interface ConsolidateMemoryOptions {
-  model: LanguageModel;
+  model: Model;
   monaHome?: string;
   logger: QQGatewayLogger;
   now?: () => Date;
@@ -48,7 +48,7 @@ export async function consolidateMemory(options: ConsolidateMemoryOptions): Prom
   ].join("\n");
 
   logger.info(`[memory] Consolidating ${unconsolidated.length} note file(s) with ${model.provider}/${model.modelId}: ${unconsolidated.map((n) => n.filename).join(", ")}`);
-  const response = await generateText({ model, system: CONSOLIDATION_INSTRUCTIONS, prompt, tools: [] });
+  const response = await generate({ model, system: CONSOLIDATION_INSTRUCTIONS, prompt, tools: [] });
   const parsed = parseConsolidationOutput(response.text);
   const nextMemory = parsed.memory.trim();
   const changed = nextMemory !== existingMemory;

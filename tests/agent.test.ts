@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_INSTRUCTIONS } from "../src/agent/prompt.ts";
 import { runAgentTurn } from "../src/agent/runner.ts";
-import { createOpenAIResponses } from "../src/ai/index.ts";
+import { createResponsesAPI } from "@realloon/ai";
 import type { QQGatewayLogger } from "../src/qq/gateway.ts";
 import { SessionStore } from "../src/session/store.ts";
 import { createDefaultTools } from "../src/tools/index.ts";
@@ -25,11 +25,11 @@ async function makeTempHome(): Promise<string> {
 }
 
 function makeTestModel(fetchFn: typeof fetch) {
-  const provider = createOpenAIResponses({
+  const provider = createResponsesAPI({
     name: "deepseek",
     baseURL: "https://api.deepseek.com",
     apiKey: "sk-test",
-    fetchFn,
+    fetch: fetchFn,
   });
   return provider("deepseek-flash");
 }
@@ -334,8 +334,8 @@ describe("runAgentTurn tool loop", () => {
       content: [
         {
           type: "tool-result",
-          toolCallId: "call_read_img",
-          toolName: "read",
+          callId: "call_read_img",
+          name: "read",
           output: [
             { type: "text", text: "Image file: desktop.png (image/png, 9 B)" },
             { type: "image", path: join(monaHome, "desktop.png"), mediaType: "image/png" },

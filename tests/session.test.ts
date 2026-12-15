@@ -41,8 +41,9 @@ describe("SessionStore", () => {
           type: "text",
           text: "好的，已记住 42。",
           providerMetadata: {
-            openaiResponses: {
+            responses: {
               provider: "deepseek",
+              modelId: "deepseek-flash",
               rawItem: {
                 id: "msg_1",
                 type: "message",

@@ -4,17 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --watch src/index.ts",
     "start": "bun run src/index.ts",
-    "consolidate": "bun run src/consolidate.ts",
-    "typecheck": "bun x tsc",
-    "test": "bun test"
+    "consolidate": "bun run src/consolidate.ts"
+  },
+  "dependencies": {
+    "@realloon/ai": "link:@realloon/ai",
+    "silk-wasm": "^3.7.1"
   },
   "devDependencies": {
     "@types/bun": "latest",
     "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "silk-wasm": "^3.7.1"
   }
 }

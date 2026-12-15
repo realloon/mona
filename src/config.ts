@@ -1,13 +1,13 @@
+import type { GeminiThinkingLevel, ReasoningEffort } from "@realloon/ai";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { GoogleThinkingLevel, ReasoningEffort } from "./ai/index.ts";
 import { isEnoent } from "./fs.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface ProviderConfig {
-  protocol: "openai-responses" | "google";
+  protocol: "responses" | "gemini";
   baseURL?: string;
   apiKey: string;
   headers?: Record<string, string>;
@@ -21,7 +21,8 @@ export interface ModelEntryConfig {
   topP?: number;
   maxOutputTokens?: number;
   reasoningEffort?: ReasoningEffort;
-  thinkingLevel?: GoogleThinkingLevel;
+  reasoningSummary?: "auto" | "concise" | "detailed";
+  thinkingLevel?: GeminiThinkingLevel;
   thinkingBudget?: number;
   includeThoughts?: boolean;
 }
@@ -39,8 +40,9 @@ export interface AppConfig {
 export const DEFAULT_CONFIG_PATH = join(homedir(), ".mona", "config.json");
 
 const LOG_LEVELS = new Set<LogLevel>(["debug", "info", "warn", "error"]);
-const REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "medium", "high", "max"]);
-const THINKING_LEVELS = new Set<GoogleThinkingLevel>(["minimal", "low", "medium", "high", "xhigh"]);
+const REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "medium", "high", "xhigh", "max"]);
+const REASONING_SUMMARIES = new Set(["auto", "concise", "detailed"]);
+const THINKING_LEVELS = new Set<GeminiThinkingLevel>(["minimal", "low", "medium", "high", "xhigh"]);
 
 function fail(msg: string): never { throw new Error(`Invalid config: ${msg}`); }
 
@@ -83,8 +85,8 @@ export function parseConfig(raw: unknown): AppConfig {
     const label = `providers.${name}`;
     const p = asRecord(rawP, label);
     const protocol = str(p, "protocol", label)!;
-    if (protocol !== "openai-responses" && protocol !== "google") {
-      fail(`${label}.protocol must be "openai-responses" or "google" (got "${protocol}")`);
+    if (protocol !== "responses" && protocol !== "gemini") {
+      fail(`${label}.protocol must be "responses" or "gemini" (got "${protocol}")`);
     }
     let headers: Record<string, string> | undefined;
     if (p.headers !== undefined) {
@@ -115,23 +117,30 @@ export function parseConfig(raw: unknown): AppConfig {
 
     const reasoningEffort = str(m, "reasoningEffort", label, false) as ReasoningEffort | undefined;
     if (reasoningEffort && !REASONING_EFFORTS.has(reasoningEffort)) fail(`${label}.reasoningEffort is invalid`);
-    const thinkingLevel = str(m, "thinkingLevel", label, false) as GoogleThinkingLevel | undefined;
+    const reasoningSummary = str(m, "reasoningSummary", label, false) as ModelEntryConfig["reasoningSummary"];
+    if (reasoningSummary && !REASONING_SUMMARIES.has(reasoningSummary)) fail(`${label}.reasoningSummary is invalid`);
+    const thinkingLevel = str(m, "thinkingLevel", label, false) as GeminiThinkingLevel | undefined;
     if (thinkingLevel && !THINKING_LEVELS.has(thinkingLevel)) {
       fail(`${label}.thinkingLevel must be one of minimal, low, medium, high, xhigh`);
+    }
+    const thinkingBudget = num(m, "thinkingBudget", label, "nonNegInt");
+    if (thinkingLevel !== undefined && thinkingBudget !== undefined) {
+      fail(`${label} cannot set both thinkingLevel and thinkingBudget`);
     }
     if (m.includeThoughts !== undefined && typeof m.includeThoughts !== "boolean") {
       fail(`${label}.includeThoughts must be a boolean`);
     }
 
-    models[alias] = compact({
+    models[alias] = compact<ModelEntryConfig>({
       provider,
       model: str(m, "model", label)!,
       temperature: num(m, "temperature", label, "finite"),
       topP: num(m, "topP", label, "finite"),
       maxOutputTokens: num(m, "maxOutputTokens", label, "posInt"),
       reasoningEffort,
+      reasoningSummary,
       thinkingLevel,
-      thinkingBudget: num(m, "thinkingBudget", label, "nonNegInt"),
+      thinkingBudget,
       includeThoughts: m.includeThoughts,
     });
   }
@@ -142,7 +151,7 @@ export function parseConfig(raw: unknown): AppConfig {
   const consolidationModel = str(root, "consolidationModel", "root", false);
   if (consolidationModel && !models[consolidationModel]) fail(`consolidationModel "${consolidationModel}" is not defined in models`);
 
-  return compact({
+  return compact<AppConfig>({
     logLevel,
     qq: { appId: str(qqObj, "appId", "qq")!, appSecret: str(qqObj, "appSecret", "qq")! },
     deepseek: { apiKey: str(dsObj, "apiKey", "deepseek")! },

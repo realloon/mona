@@ -1,10 +1,10 @@
-import type { LanguageModel } from "../ai/index.ts";
+import type { Model } from "@realloon/ai";
 import type { QQGatewayLogger } from "../qq/gateway.ts";
 import { formatLocalMinuteKey, matchesCron, parseCron, type ParsedCron } from "../schedule/cron.ts";
 import { consolidateMemory } from "./consolidate.ts";
 
 export interface MemoryConsolidationSchedulerOptions {
-  model: LanguageModel;
+  model: Model;
   monaHome: string;
   logger: QQGatewayLogger;
   cronExpression?: string;

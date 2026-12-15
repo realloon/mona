@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOpenAIResponses } from "../src/ai/index.ts";
+import { createResponsesAPI } from "@realloon/ai";
 import { consolidateMemory } from "../src/memory/consolidate.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "../src/memory/notes.ts";
 import { MemoryConsolidationScheduler } from "../src/memory/scheduler.ts";
@@ -96,11 +96,11 @@ describe("memory consolidation", () => {
       );
     }) as unknown as typeof fetch;
 
-    const provider = createOpenAIResponses({
+    const provider = createResponsesAPI({
       name: "deepseek",
       baseURL: "https://api.deepseek.com",
       apiKey: "sk-test",
-      fetchFn,
+      fetch: fetchFn,
     });
     const model = provider("deepseek-flash");
 
@@ -161,11 +161,11 @@ describe("memory consolidation", () => {
       );
     }) as unknown as typeof fetch;
 
-    const provider = createOpenAIResponses({
+    const provider = createResponsesAPI({
       name: "deepseek",
       baseURL: "https://api.deepseek.com",
       apiKey: "sk-test",
-      fetchFn,
+      fetch: fetchFn,
     });
     const scheduler = new MemoryConsolidationScheduler({
       model: provider("deepseek-flash"),

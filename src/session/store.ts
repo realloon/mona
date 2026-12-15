@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { access, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ImagePart, ModelMessage, TextPart } from "../ai/index.ts";
+import type { ImagePart, Message, TextPart } from "@realloon/ai";
 import { readJsonOrDefault, readTextOrNull, writeAtomic } from "../fs.ts";
 import type { SessionIndex, SessionRecord, StoredImagePart, StoredMessage } from "./types.ts";
 
@@ -25,13 +25,13 @@ async function hydratePart(part: TextPart | StoredImagePart): Promise<TextPart |
   if (part.type === "text") return part;
   try {
     const b = await readFile(part.path);
-    return { type: "image", image: new Uint8Array(b.buffer, b.byteOffset, b.byteLength), mediaType: part.mediaType };
+    return { type: "image", data: new Uint8Array(b.buffer, b.byteOffset, b.byteLength), mediaType: part.mediaType };
   } catch {
     return { type: "text", text: `[Image unavailable: ${part.path}]` };
   }
 }
 
-export async function hydrateStoredMessage(msg: StoredMessage): Promise<ModelMessage> {
+export async function hydrateStoredMessage(msg: StoredMessage): Promise<Message> {
   if (msg.role === "assistant") return msg;
   if (msg.role === "user") {
     return { role: "user", content: typeof msg.content === "string" ? msg.content : await Promise.all(msg.content.map(hydratePart)) };
@@ -75,7 +75,7 @@ export class SessionStore {
 
   async loadStoredMessages(sessionId: string): Promise<StoredMessage[]> { return (await this.loadRawHistory(sessionId)).messages; }
 
-  async loadSessionHistory(sessionId: string): Promise<{ messages: ModelMessage[]; lastMessageAt: Date | null }> {
+  async loadSessionHistory(sessionId: string): Promise<{ messages: Message[]; lastMessageAt: Date | null }> {
     const { messages: stored, lastMessageAt } = await this.loadRawHistory(sessionId);
     return { messages: await Promise.all(stored.map(hydrateStoredMessage)), lastMessageAt };
   }
