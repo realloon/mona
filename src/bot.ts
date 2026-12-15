@@ -135,7 +135,7 @@ export async function runC2CAgentTurn(
     const { ref, mode } = replyMeta();
     const sent = await apiClient.sendC2CMessage(openid, { content, ...ref });
     directMessagesSent += 1;
-    logger.info(`[bot] Sent ${kind} reply to ${openid} (replyId=${sent.id}, mode=${mode}, chars=${content.length})`);
+    logger.debug(`[bot] Sent ${kind} reply (replyId=${sent.id}, mode=${mode}, chars=${content.length})`);
   };
 
   const uploadAndSendMedia = async (req: UploadC2CMediaRequest, label: string) => {
@@ -143,7 +143,8 @@ export async function runC2CAgentTurn(
     const { ref, mode } = replyMeta();
     const sent = await apiClient.sendC2CMediaMessage(openid, { file_info: uploaded.file_info, ...ref });
     directMessagesSent += 1;
-    logger.info(`[bot] Sent ${label} to ${openid} (replyId=${sent.id}, mode=${mode})`);
+    logger.info(`[bot] -> ${label}`);
+    logger.debug(`[bot] Sent media (replyId=${sent.id}, mode=${mode})`);
   };
 
   const speak: SpeakToolContext = {
@@ -251,7 +252,8 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     const userText = event.content.trim();
     const images = (event.attachments ?? []).map(parseImageAttachment).filter((x) => x !== null);
     const chatKey = `c2c:${openid}`;
-    logger.info(`[bot] C2C message from ${openid} (msgId=${event.id}, images=${images.length}): ${JSON.stringify(userText)}`);
+    logger.info(`[bot] <- ${JSON.stringify(userText)}${images.length ? ` (+${images.length} image)` : ""}`);
+    logger.debug(`[bot] C2C event openid=${openid} msgId=${event.id}`);
 
     const reply = (content: string) => apiClient.sendC2CMessage(openid, { content, msg_id: event.id });
 
@@ -262,7 +264,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
 
     if (images.length === 0 && userText.toLowerCase() === "/new") {
       const id = await sessionStore.resetSession(chatKey);
-      logger.info(`[bot] Reset session for ${chatKey} -> ${id}`);
+      logger.info(`[bot] New session: ${id}`);
       await reply(`上下文已重置，新会话：${id}`);
       return;
     }
@@ -278,7 +280,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
       } else {
         await sessionStore.setActiveModel(chatKey, target);
         const sel = models.getModel(target);
-        logger.info(`[bot] Switched model for ${chatKey} -> ${sel.name} (${sel.provider}/${sel.modelId})`);
+        logger.info(`[bot] Model -> ${sel.name}`);
         await reply(`已切换模型为 \`${sel.name}\` (${sel.provider} / ${sel.modelId})`);
       }
       return;
@@ -296,7 +298,7 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
               throw new Error(`Invalid QQ image size (${data.byteLength} bytes): ${img.url}`);
             }
             const path = await saveMediaFile(sessionStore.monaHome, data, img.ext);
-            logger.info(`[bot] Saved QQ image ${img.filename} -> ${path} (${data.byteLength} bytes)`);
+            logger.debug(`[bot] Saved QQ image ${img.filename} -> ${path} (${data.byteLength} bytes)`);
             return { type: "image" as const, path, mediaType: img.contentType };
           }),
         );

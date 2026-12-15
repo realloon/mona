@@ -27,7 +27,7 @@ export async function consolidateMemory(options: ConsolidateMemoryOptions): Prom
   const { model, monaHome = DEFAULT_MONA_HOME, logger, now = () => new Date() } = options;
   const unconsolidated = await listUnconsolidatedNotes(monaHome);
   if (unconsolidated.length === 0) {
-    logger.info("[memory] No unconsolidated notes found; skipping consolidation.");
+    logger.debug("[memory] No unconsolidated notes; skipping.");
     return { status: "skipped", processedFiles: [], changed: false, summary: "没有待整理的笔记" };
   }
 
@@ -47,7 +47,7 @@ export async function consolidateMemory(options: ConsolidateMemoryOptions): Prom
     notesBlock,
   ].join("\n");
 
-  logger.info(`[memory] Consolidating ${unconsolidated.length} note file(s) with ${model.provider}/${model.modelId}: ${unconsolidated.map((n) => n.filename).join(", ")}`);
+  logger.info(`[memory] Consolidating ${unconsolidated.map((n) => n.filename).join(", ")} (${model.modelId})`);
   const response = await generate({ model, system: CONSOLIDATION_INSTRUCTIONS, prompt, tools: [] });
   const parsed = parseConsolidationOutput(response.text);
   const nextMemory = parsed.memory.trim();
@@ -57,7 +57,7 @@ export async function consolidateMemory(options: ConsolidateMemoryOptions): Prom
   await markNotesConsolidated(monaHome, unconsolidated, currentDate);
 
   const processedFiles = unconsolidated.map((n) => n.filename);
-  logger.info(`[memory] Consolidation finished (files=${processedFiles.length}, changed=${changed}): ${parsed.summary}`);
+  logger.info(`[memory] Consolidated (${changed ? "updated" : "unchanged"}): ${parsed.summary}`);
   return { status: "completed", processedFiles, changed, summary: parsed.summary };
 }
 

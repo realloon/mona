@@ -24,7 +24,7 @@ export class MemoryConsolidationScheduler {
 
   start(): void {
     if (this.timer) return;
-    this.opts.logger.info(`[memory] Daily consolidation scheduler started (cron="${this.cron.expression}")`);
+    this.opts.logger.debug(`[memory] Consolidation scheduler started (cron="${this.cron.expression}")`);
     this.timer = setInterval(() => void this.tick(), this.opts.tickIntervalMs ?? 30_000);
   }
 
@@ -32,7 +32,7 @@ export class MemoryConsolidationScheduler {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
-    this.opts.logger.info("[memory] Daily consolidation scheduler stopped.");
+    this.opts.logger.debug("[memory] Consolidation scheduler stopped.");
   }
 
   async tick(date: Date = this.opts.now?.() ?? new Date()): Promise<boolean> {

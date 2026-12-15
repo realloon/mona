@@ -46,21 +46,17 @@ async function main(): Promise<void> {
 
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
-      logger.info(`[main] Received ${sig}, shutting down...`);
+      logger.info(`[main] Shutting down (${sig})`);
       memoryScheduler.stop();
       scheduler.stop();
       gateway.stop();
     });
   }
 
-  const def = models.getModel();
-  logger.info(
-    `[main] Starting Mona QQ Bot (default=${def.name} [${def.provider}/${def.modelId}], models=${models.listModels().length}, home=${sessionStore.monaHome}, tools=${tools.length})...`,
-  );
   try {
     await syncC2CCommandPanel(apiClient, logger);
   } catch (err) {
-    logger.warn("[main] Failed to sync C2C command panel (continuing startup)", err);
+    logger.warn("[main] Failed to sync C2C command panel", err);
   }
   scheduler.start();
   memoryScheduler.start();

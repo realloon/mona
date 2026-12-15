@@ -28,7 +28,7 @@ export async function syncC2CCommandPanel(
       target_type: "all",
       panel: { items: desiredItems, remark: MONA_PANEL_REMARK },
     });
-    logger.info(`[panel] Created C2C command panel ${created.panel_id} (${desiredItems.map((i) => i.name).join(", ")})`);
+    logger.info(`[panel] Created (${desiredItems.map((i) => i.name).join(", ")})`);
     return { action: "created", panelId: created.panel_id };
   }
 
@@ -43,7 +43,7 @@ export async function syncC2CCommandPanel(
         (actual[i]!.link ?? "") === (b.link ?? ""),
     );
   if (matches) {
-    logger.info(`[panel] C2C command panel ${existing.panel_id} is up to date`);
+    logger.debug(`[panel] Up to date (${existing.panel_id})`);
     return { action: "unchanged", panelId: existing.panel_id };
   }
 
@@ -51,6 +51,6 @@ export async function syncC2CCommandPanel(
   await apiClient.updatePanel(existing.panel_id, {
     panel: { items: desiredItems, remark: MONA_PANEL_REMARK, ...(version !== undefined ? { version } : {}) },
   });
-  logger.info(`[panel] Updated C2C command panel ${existing.panel_id} (${desiredItems.map((i) => i.name).join(", ")})`);
+  logger.info(`[panel] Updated (${desiredItems.map((i) => i.name).join(", ")})`);
   return { action: "updated", panelId: existing.panel_id };
 }

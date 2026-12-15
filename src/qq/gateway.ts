@@ -81,7 +81,7 @@ export class QQGateway {
     this.clearTimers();
     try { this.ws?.close(1000, "Client shutting down"); } catch {}
     this.ws = null;
-    this.logger.info("[gateway] Stopped.");
+    this.logger.debug("[gateway] Stopped.");
   }
 
   private async connect(): Promise<void> {
@@ -96,7 +96,7 @@ export class QQGateway {
     }
     if (this.stopped) return;
 
-    this.logger.info(`[gateway] Connecting to ${url}`);
+    this.logger.debug(`[gateway] Connecting to ${url}`);
     const ws: WebSocketLike = (this.opts.createWebSocket ?? ((u: string): WebSocketLike => new WebSocket(u)))(url);
     this.ws = ws;
 
@@ -155,7 +155,7 @@ export class QQGateway {
     if (this.ws !== ws || ws.readyState !== WS_OPEN) return;
 
     if (this.sessionId && this.lastSeq !== null) {
-      this.logger.info(`[gateway] Resuming session ${this.sessionId} at seq=${this.lastSeq}`);
+      this.logger.debug(`[gateway] Resuming session ${this.sessionId} at seq=${this.lastSeq}`);
       this.sendJson(ws, { op: OpCode.RESUME, d: { token: `QQBot ${token}`, session_id: this.sessionId, seq: this.lastSeq } });
       return;
     }
@@ -174,10 +174,10 @@ export class QQGateway {
       const ready = payload.d as ReadyEventData;
       this.sessionId = ready.session_id;
       this.reconnectAttempt = 0;
-      this.logger.info(`[gateway] READY as ${ready.user.username} (${ready.user.id}), session=${ready.session_id}`);
+      this.logger.info(`[gateway] Ready as ${ready.user.username}`);
     } else if (eventType === "RESUMED") {
       this.reconnectAttempt = 0;
-      this.logger.info("[gateway] Session RESUMED");
+      this.logger.info("[gateway] Resumed");
     }
     for (const handler of this.listeners.get(eventType) ?? []) {
       Promise.resolve(handler(payload.d, payload)).catch((err) => this.logger.error(`[gateway] Error in handler for ${eventType}`, err));

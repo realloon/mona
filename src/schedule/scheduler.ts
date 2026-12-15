@@ -19,7 +19,7 @@ export class CronScheduler {
   start(): void {
     if (this.timer) return;
     const interval = this.opts.tickIntervalMs ?? 5_000;
-    this.opts.logger.info(`[scheduler] Started (interval=${interval}ms)`);
+    this.opts.logger.debug(`[scheduler] Started (interval=${interval}ms)`);
     void this.tick();
     this.timer = setInterval(() => void this.tick(), interval);
   }
@@ -28,7 +28,7 @@ export class CronScheduler {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
-    this.opts.logger.info("[scheduler] Stopped.");
+    this.opts.logger.debug("[scheduler] Stopped.");
   }
 
   async tick(date: Date = this.opts.now?.() ?? new Date()): Promise<void> {
@@ -64,10 +64,10 @@ export class CronScheduler {
         try {
           if (job.kind === "once") {
             await this.opts.store.delete(job.id);
-            this.opts.logger.info(`[scheduler] Triggering one-shot job ${job.id} for ${job.openid}`);
+            this.opts.logger.info(`[scheduler] Trigger ${job.id} (once)`);
           } else {
             await this.opts.store.markRan(job.id, minuteKey);
-            this.opts.logger.info(`[scheduler] Triggering job ${job.id} (${job.cron}) for ${job.openid}`);
+            this.opts.logger.info(`[scheduler] Trigger ${job.id} (${job.cron})`);
           }
           await this.opts.onTrigger(job, date);
         } catch (err) {

@@ -79,7 +79,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
     const usage = response.usage;
     const calls: ToolCall[] = response.toolCalls.map((tc) => ({ callId: tc.id, name: tc.name, arguments: tc.arguments }));
     logger.info(
-      `[agent] Round ${round} completed in ${Date.now() - startedAt}ms (provider=${model.provider}, model=${model.modelId}, session=${sessionId}, id=${response.response.id}, in=${usage?.inputTokens ?? "?"}, cached=${usage?.cachedReadTokens ?? 0}, out=${usage?.outputTokens ?? "?"}, calls=${calls.length})`,
+      `[agent] #${round} ${model.modelId} ${Date.now() - startedAt}ms (in=${usage?.inputTokens ?? "?"}, cached=${usage?.cachedReadTokens ?? 0}, out=${usage?.outputTokens ?? "?"}${calls.length ? `, calls=${calls.length}` : ""})`,
     );
 
     const assistantTs = now().toISOString();
@@ -100,7 +100,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
     }
 
     if (response.text && opts.onText) await opts.onText(response.text);
-    for (const call of calls) logger.info(`[agent] Tool call: ${call.name} ${call.arguments}`);
+    for (const call of calls) logger.info(`[agent] tool: ${call.name} ${call.arguments}`);
 
     const outputs = await Promise.all(calls.map((c) => runTool(c, workspace)));
     const storedTool: StoredToolMessage = {
