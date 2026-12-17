@@ -1,4 +1,5 @@
 import type { AssistantMessage, TextPart, Usage } from "@realloon/ai";
+import type { ContextHashes } from "../agent/prompt.ts";
 
 export interface StoredImagePart { type: "image"; path: string; mediaType: string; }
 export type StoredUserContentPart = TextPart | StoredImagePart;
@@ -17,6 +18,7 @@ export interface SessionItemRecord {
   message: StoredMessage;
   qqMsgId?: string;
   responseId?: string;
+  contextHashes?: ContextHashes;
 }
 export interface SessionUsageRecord {
   type: "usage";

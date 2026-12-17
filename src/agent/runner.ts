@@ -13,7 +13,7 @@ import {
   type ToolOutput,
   type WebToolContext,
 } from "../tools/index.ts";
-import { buildInstructions } from "./prompt.ts";
+import { buildContextUpdates, DEFAULT_INSTRUCTIONS } from "./prompt.ts";
 import { listSkills } from "./skills.ts";
 import { buildTimeContextText } from "./time.ts";
 
@@ -61,14 +61,23 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
     opts.executeTool ??
     ((call, dir) => executeToolCall(call, dir, { speak: opts.speak, sendImage: opts.sendImage, schedule: opts.schedule, web, skills }));
   const tools = opts.tools ?? createDefaultTools();
-  const system = opts.instructions ?? (await buildInstructions(workspace, { skills }));
+  const system = opts.instructions ?? DEFAULT_INSTRUCTIONS;
 
-  const { messages: history, lastMessageAt } = await sessionStore.loadSessionHistory(sessionId);
+  const { messages: history, lastMessageAt, contextHashes } = await sessionStore.loadSessionHistory(sessionId);
+  const { blocks: contextBlocks, hashes: nextContextHashes } =
+    opts.instructions === undefined
+      ? await buildContextUpdates(workspace, contextHashes, { skills })
+      : { blocks: [], hashes: contextHashes };
+
   const turnTime = now();
   const userTs = turnTime.toISOString();
   const storedUser: StoredUserMessage = {
     role: "user",
-    content: [...contentParts, { type: "text", text: buildTimeContextText(turnTime, lastMessageAt, opts.timeZone) }],
+    content: [
+      ...contextBlocks.map((text) => ({ type: "text" as const, text })),
+      ...contentParts,
+      { type: "text", text: buildTimeContextText(turnTime, lastMessageAt, opts.timeZone) },
+    ],
   };
   const messages: Message[] = [...history, await hydrateStoredMessage(storedUser)];
   let userPersisted = false;
@@ -86,7 +95,14 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
     const assistantMsg = response.message.content.length > 0 ? response.message : null;
     const records: SessionRecord[] = [];
     if (!userPersisted) {
-      records.push({ type: "item", ts: userTs, source: "user", qqMsgId: opts.qqMsgId, message: storedUser });
+      records.push({
+        type: "item",
+        ts: userTs,
+        source: "user",
+        qqMsgId: opts.qqMsgId,
+        message: storedUser,
+        ...(contextBlocks.length > 0 ? { contextHashes: nextContextHashes } : {}),
+      });
       userPersisted = true;
     }
     if (assistantMsg) {

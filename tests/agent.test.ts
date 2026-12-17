@@ -183,20 +183,20 @@ describe("runAgentTurn tool loop", () => {
     expect(persisted.length).toBe(6);
   });
 
-  test("freezes instructions within a tool loop and picks up MEMORY.md edits on the next turn", async () => {
+  test("keeps system prompt static and appends only changed context deltas at tail for full-prefix cache hits", async () => {
     const monaHome = await makeTempHome();
     await writeFile(join(monaHome, "MONA.md"), "Persona v1", "utf8");
     await writeFile(join(monaHome, "MEMORY.md"), "Memory v1", "utf8");
 
     const sessionStore = new SessionStore({ monaHome });
     const sessionId = await sessionStore.getOrCreateActiveSession("c2c:u2");
-    const seenInstructions: Array<string | undefined> = [];
+    const captured: Array<{ instructions?: string; input: unknown[] }> = [];
     let callCount = 0;
 
     const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
       callCount += 1;
-      const body = JSON.parse(String(init?.body)) as { instructions?: string };
-      seenInstructions.push(body.instructions);
+      const body = JSON.parse(String(init?.body)) as { instructions?: string; input: unknown[] };
+      captured.push(body);
 
       if (callCount === 1) {
         return new Response(
@@ -205,6 +205,7 @@ describe("runAgentTurn tool loop", () => {
             status: "completed",
             output: [
               {
+                id: "fc_edit_mem",
                 type: "function_call",
                 call_id: "call_edit_memory",
                 name: "write",
@@ -221,9 +222,11 @@ describe("runAgentTurn tool loop", () => {
           status: "completed",
           output: [
             {
+              id: `msg_${callCount}`,
               type: "message",
               role: "assistant",
-              content: [{ type: "output_text", text: "done" }],
+              status: "completed",
+              content: [{ type: "output_text", text: `done-${callCount}` }],
             },
           ],
         }),
@@ -232,6 +235,7 @@ describe("runAgentTurn tool loop", () => {
 
     const model = makeTestModel(fetchFn);
 
+    // Turn 1: injects initial MONA.md + MEMORY.md in user message, edits MEMORY.md in round 1
     await runAgentTurn({
       model,
       sessionStore,
@@ -241,6 +245,7 @@ describe("runAgentTurn tool loop", () => {
       logger: silentLogger,
     });
 
+    // Turn 2: appends ONLY updated MEMORY.md at tail; system & entire Turn 1 history stay byte-identical
     await runAgentTurn({
       model,
       sessionStore,
@@ -250,15 +255,48 @@ describe("runAgentTurn tool loop", () => {
       logger: silentLogger,
     });
 
-    expect(seenInstructions.length).toBe(3);
-    expect(seenInstructions[0]).toContain("Persona v1");
-    expect(seenInstructions[0]).toContain("Memory v1");
-    expect(seenInstructions[1]).toBe(seenInstructions[0]);
-    expect(seenInstructions[2]).toContain("Persona v1");
-    expect(seenInstructions[2]).toContain("Memory v2");
+    // Turn 3: nothing changed on disk -> 0 context blocks appended; entire Turn 1..2 history byte-identical
+    await runAgentTurn({
+      model,
+      sessionStore,
+      sessionId,
+      userText: "third question",
+      workspace: monaHome,
+      logger: silentLogger,
+    });
+
+    expect(captured).toHaveLength(4);
+    for (const req of captured) {
+      expect(req.instructions).toBe(DEFAULT_INSTRUCTIONS);
+    }
+
+    // Strict byte-identical prefix across EVERY request in the session!
+    expect(JSON.stringify(captured[1]!.input.slice(0, captured[0]!.input.length))).toBe(JSON.stringify(captured[0]!.input));
+    expect(JSON.stringify(captured[2]!.input.slice(0, captured[1]!.input.length))).toBe(JSON.stringify(captured[1]!.input));
+    expect(JSON.stringify(captured[3]!.input.slice(0, captured[2]!.input.length))).toBe(JSON.stringify(captured[2]!.input));
+
+    // Turn 1 user message has [MONA v1, MEMORY v1, user text, time]
+    const t1Parts = (captured[0]!.input[0] as { content: Array<{ text: string }> }).content.map((p) => p.text);
+    expect(t1Parts).toHaveLength(4);
+    expect(t1Parts[0]).toContain("Persona v1");
+    expect(t1Parts[1]).toContain("Memory v1");
+    expect(t1Parts[2]).toBe("remember this");
+
+    // Turn 2 user message has ONLY [updated MEMORY v2, user text, time] (no duplicate MONA.md)
+    const t2Parts = (captured[2]!.input[captured[2]!.input.length - 1] as { content: Array<{ text: string }> }).content.map((p) => p.text);
+    expect(t2Parts).toHaveLength(3);
+    expect(t2Parts[0]).toContain("Memory v2");
+    expect(t2Parts[0]).toContain("supersedes");
+    expect(t2Parts[0]).not.toContain("Persona v1");
+    expect(t2Parts[1]).toBe("next question");
+
+    // Turn 3 user message has NO context blocks: [user text, time]
+    const t3Parts = (captured[3]!.input[captured[3]!.input.length - 1] as { content: Array<{ text: string }> }).content.map((p) => p.text);
+    expect(t3Parts).toHaveLength(2);
+    expect(t3Parts[0]).toBe("third question");
   });
 
-  test("hydrates local image on read tool call as data URL while storing path in JSONL", async () => {
+  test("snapshots local image on read tool call into immutable media store so overwriting source preserves prefix", async () => {
     const monaHome = await makeTempHome();
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x22]);
     await writeFile(join(monaHome, "desktop.png"), pngBytes);
@@ -328,21 +366,13 @@ describe("runAgentTurn tool loop", () => {
       ],
     });
 
+    // Overwriting original desktop.png must NOT mutate historical turn's snapshotted image bytes
+    await writeFile(join(monaHome, "desktop.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x99]));
     const persisted = await sessionStore.loadStoredMessages(sessionId);
-    expect(persisted[2]).toEqual({
-      role: "tool",
-      content: [
-        {
-          type: "tool-result",
-          callId: "call_read_img",
-          name: "read",
-          output: [
-            { type: "text", text: "Image file: desktop.png (image/png, 9 B)" },
-            { type: "image", path: join(monaHome, "desktop.png"), mediaType: "image/png" },
-          ],
-        },
-      ],
-    });
+    const storedToolPart = (persisted[2] as { content: Array<{ output: Array<{ type: string; path?: string }> }> }).content[0]!;
+    const storedImgPath = storedToolPart.output[1]!.path!;
+    expect(storedImgPath).toStartWith(join(monaHome, "media"));
+    expect(new Uint8Array(await readFile(storedImgPath))).toEqual(pngBytes);
   });
 
   test("appends time context as final part of user message and computes elapsed time across turns", async () => {

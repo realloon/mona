@@ -1,6 +1,7 @@
 import { readFile, unlink } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { createMutex, statOrNull, writeAtomic } from "../fs.ts";
+import { saveMediaFile } from "../session/store.ts";
 import { optionalPositiveInteger, parseObject, requiredString, type ToolCall, type ToolDefinition, type ToolOutput } from "./args.ts";
 import { detectImageFormat, formatBytes } from "./image.ts";
 
@@ -128,9 +129,10 @@ async function readFileOrImage(argumentsJson: string, workspace: string): Promis
     if (rawBytes.byteLength > MAX_READ_IMAGE_BYTES) {
       throw new Error(`read image exceeds 64 MiB limit (${rawBytes.byteLength} bytes)`);
     }
+    const snapshotPath = await saveMediaFile(workspace, new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength), img.ext);
     return [
       { type: "text", text: `Image file: ${displayToolPath(fullPath, workspace)} (${img.mime}, ${formatBytes(rawBytes.byteLength)})` },
-      { type: "image", path: fullPath, mediaType: img.mime },
+      { type: "image", path: snapshotPath, mediaType: img.mime },
     ];
   }
   if (rawBytes.includes(0)) throw new Error(`read cannot read binary file: ${fullPath}`);

@@ -63,17 +63,20 @@ describe("tools", () => {
     );
     expect(binRes).toContain("error: read cannot read binary file");
 
-    // Local image returns provider-agnostic image path reference
+    // Local image returns immutable content-addressed snapshot path
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11]);
     await writeFile(join(ws, "preview.png"), pngBytes);
     const imgRes = await executeToolCall(
       { callId: "c6", name: "read", arguments: JSON.stringify({ path: "preview.png" }) },
       ws,
     );
-    expect(imgRes).toEqual([
-      { type: "text", text: "Image file: preview.png (image/png, 9 B)" },
-      { type: "image", path: join(ws, "preview.png"), mediaType: "image/png" },
-    ]);
+    expect(Array.isArray(imgRes)).toBe(true);
+    const [textPart, imgPart] = imgRes as [{ type: string; text: string }, { type: string; path: string; mediaType: string }];
+    expect(textPart).toEqual({ type: "text", text: "Image file: preview.png (image/png, 9 B)" });
+    expect(imgPart.type).toBe("image");
+    expect(imgPart.mediaType).toBe("image/png");
+    expect(imgPart.path).toStartWith(join(ws, "media"));
+    expect(new Uint8Array(await readFile(imgPart.path))).toEqual(pngBytes);
   });
 
   test("patch supports add, update with anchor & CRLF preservation, delete, and pre-write validation", async () => {

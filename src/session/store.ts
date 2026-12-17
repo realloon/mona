@@ -3,6 +3,7 @@ import { access, appendFile, mkdir, readFile, writeFile } from "node:fs/promises
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ImagePart, Message, TextPart } from "@realloon/ai";
+import type { ContextHashes } from "../agent/prompt.ts";
 import { readJsonOrDefault, readTextOrNull, writeAtomic } from "../fs.ts";
 import type { SessionIndex, SessionRecord, StoredImagePart, StoredMessage } from "./types.ts";
 
@@ -75,9 +76,11 @@ export class SessionStore {
 
   async loadStoredMessages(sessionId: string): Promise<StoredMessage[]> { return (await this.loadRawHistory(sessionId)).messages; }
 
-  async loadSessionHistory(sessionId: string): Promise<{ messages: Message[]; lastMessageAt: Date | null }> {
-    const { messages: stored, lastMessageAt } = await this.loadRawHistory(sessionId);
-    return { messages: await Promise.all(stored.map(hydrateStoredMessage)), lastMessageAt };
+  async loadSessionHistory(
+    sessionId: string,
+  ): Promise<{ messages: Message[]; lastMessageAt: Date | null; contextHashes: ContextHashes }> {
+    const { messages: stored, lastMessageAt, contextHashes } = await this.loadRawHistory(sessionId);
+    return { messages: await Promise.all(stored.map(hydrateStoredMessage)), lastMessageAt, contextHashes };
   }
 
   async appendRecords(sessionId: string, records: SessionRecord[]): Promise<void> {
@@ -86,18 +89,25 @@ export class SessionStore {
     await appendFile(this.getSessionPath(sessionId), `${records.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf8");
   }
 
-  private async loadRawHistory(sessionId: string): Promise<{ messages: StoredMessage[]; lastMessageAt: Date | null }> {
+  private async loadRawHistory(
+    sessionId: string,
+  ): Promise<{ messages: StoredMessage[]; lastMessageAt: Date | null; contextHashes: ContextHashes }> {
     const raw = await readTextOrNull(this.getSessionPath(sessionId));
-    if (raw === null) return { messages: [], lastMessageAt: null };
+    if (raw === null) return { messages: [], lastMessageAt: null, contextHashes: {} };
     const messages: StoredMessage[] = [];
     let lastTs: string | null = null;
+    let contextHashes: ContextHashes = {};
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
       const record = JSON.parse(line) as SessionRecord;
-      if (record.type === "item") { messages.push(record.message); lastTs = record.ts; }
+      if (record.type === "item") {
+        messages.push(record.message);
+        lastTs = record.ts;
+        if (record.contextHashes) contextHashes = record.contextHashes;
+      }
     }
     const parsed = lastTs ? new Date(lastTs) : null;
-    return { messages, lastMessageAt: parsed && Number.isFinite(parsed.getTime()) ? parsed : null };
+    return { messages, lastMessageAt: parsed && Number.isFinite(parsed.getTime()) ? parsed : null, contextHashes };
   }
 
   private async createSession(chatKey: string, index: SessionIndex): Promise<string> {
