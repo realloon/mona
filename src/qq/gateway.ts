@@ -6,6 +6,7 @@ export interface WebSocketLike {
   readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  terminate?(): void;
   addEventListener(type: "open", listener: () => void): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
   addEventListener(type: "close", listener: (event: { code: number; reason: string }) => void): void;
@@ -79,9 +80,17 @@ export class QQGateway {
   stop(): void {
     this.stopped = true;
     this.clearTimers();
-    try { this.ws?.close(1000, "Client shutting down"); } catch {}
+    const ws = this.ws;
     this.ws = null;
+    if (ws) this.hardClose(ws, 1000, "Client shutting down");
     this.logger.debug("[gateway] Stopped.");
+  }
+
+  private hardClose(ws: WebSocketLike, code: number, reason: string): void {
+    try {
+      if (ws.terminate) ws.terminate();
+      else ws.close(code, reason);
+    } catch {}
   }
 
   private async connect(): Promise<void> {
@@ -95,6 +104,12 @@ export class QQGateway {
       return;
     }
     if (this.stopped) return;
+
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      this.hardClose(prev, 4000, "Replacing connection");
+    }
 
     this.logger.debug(`[gateway] Connecting to ${url}`);
     const ws: WebSocketLike = (this.opts.createWebSocket ?? ((u: string): WebSocketLike => new WebSocket(u)))(url);
@@ -189,7 +204,11 @@ export class QQGateway {
     this.awaitingAck = false;
     this.heartbeatTimer = setInterval(() => {
       if (this.ws !== ws || ws.readyState !== WS_OPEN) return;
-      if (this.awaitingAck) { ws.close(4000, "Heartbeat ACK timeout"); return; }
+      if (this.awaitingAck) {
+        this.logger.warn("[gateway] Heartbeat ACK timed out; reconnecting...");
+        this.hardClose(ws, 4000, "Heartbeat ACK timeout");
+        return;
+      }
       this.awaitingAck = true;
       this.sendJson(ws, { op: OpCode.HEARTBEAT, d: this.lastSeq });
     }, intervalMs);

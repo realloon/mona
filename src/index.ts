@@ -44,12 +44,16 @@ async function main(): Promise<void> {
     logger,
   });
 
+  let shuttingDown = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
+      if (shuttingDown) process.exit(130);
+      shuttingDown = true;
       logger.info(`[main] Shutting down (${sig})`);
       memoryScheduler.stop();
       scheduler.stop();
       gateway.stop();
+      setTimeout(() => process.exit(0), 500).unref();
     });
   }
 
