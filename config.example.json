@@ -12,22 +12,13 @@
       "protocol": "responses",
       "baseURL": "https://api.deepseek.com",
       "apiKey": ""
-    },
-    "google": {
-      "protocol": "gemini",
-      "apiKey": ""
     }
   },
   "models": {
     "deepseek-flash": {
       "provider": "deepseek",
       "model": "deepseek-flash"
-    },
-    "gemini-4-neon": {
-      "provider": "google",
-      "model": "gemini-4-neon"
     }
   },
-  "defaultModel": "deepseek-flash",
-  "consolidationModel": "deepseek-flash"
+  "defaultModel": "deepseek-flash"
 }
