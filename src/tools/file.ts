@@ -1,8 +1,7 @@
 import { readFile, unlink } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
 import { createMutex, statOrNull, writeAtomic } from "../fs.ts";
 import { saveMediaFile } from "../session/store.ts";
-import { optionalPositiveInteger, parseObject, requiredString, type ToolCall, type ToolDefinition, type ToolOutput } from "./args.ts";
+import { displayToolPath, optionalPositiveInteger, parseObject, requiredString, resolveToolPath, type ToolCall, type ToolDefinition, type ToolOutput } from "./args.ts";
 import { detectImageFormat, formatBytes } from "./image.ts";
 
 const MAX_READ_LINES = 2_000;
@@ -19,7 +18,7 @@ const PATCH_DESCRIPTION = [
   "*** Begin Patch",
   "*** Add File: <path>        followed by one + line per line of the new file",
   "*** Update File: <path>     followed by one or more hunks",
-  "@@ <anchor>                 optional; edits the first block found after this line",
+  "@@ [anchor]                 hunk header; anchor text is optional (edits the first block found after it)",
   " <context line>             an unchanged line",
   "-<removed line>",
   "+<added line>",
@@ -67,16 +66,6 @@ export const fileToolDefinitions: readonly ToolDefinition[] = [
     },
   },
 ];
-
-export const resolveToolPath = (pathText: string, workspace: string, toolName: string): string => {
-  if (!pathText.trim()) throw new Error(`${toolName} path must not be empty`);
-  return isAbsolute(pathText) ? resolve(pathText) : resolve(resolve(workspace), pathText);
-};
-
-export const displayToolPath = (fullPath: string, workspace: string): string => {
-  const rel = relative(resolve(workspace), fullPath);
-  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : fullPath;
-};
 
 export async function executeFileTool(call: ToolCall, workspace: string): Promise<ToolOutput> {
   if (call.name === "read") return readFileOrImage(call.arguments, workspace);
@@ -254,7 +243,7 @@ function parsePatch(patchText: string): PatchOp[] {
       const path = cutPath(line, "*** Update File:");
       const hunks: PatchHunk[] = [];
       for (i += 1; i < end && lines[i]!.startsWith("@@"); ) {
-        const context = lines[i]!.length === 2 ? null : lines[i]!.slice(2).trim();
+        const context = lines[i]!.slice(2).trim() || null;
         const oldLines: string[] = [];
         const newLines: string[] = [];
         let endOfFile = false;

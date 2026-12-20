@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { generate, type Model } from "@realloon/ai";
 import { readTextOrNull, writeAtomic } from "../fs.ts";
-import type { QQGatewayLogger } from "../qq/gateway.ts";
+import type { Logger } from "../logger.ts";
 import { formatLocalDate } from "../schedule/cron.ts";
 import { DEFAULT_MONA_HOME } from "../session/store.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "./notes.ts";
@@ -10,7 +10,7 @@ import { listUnconsolidatedNotes, markNotesConsolidated } from "./notes.ts";
 export interface ConsolidateMemoryOptions {
   model: Model;
   monaHome?: string;
-  logger: QQGatewayLogger;
+  logger: Logger;
   now?: () => Date;
 }
 

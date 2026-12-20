@@ -56,12 +56,34 @@ export function matchesCron(cron: ParsedCron, date: Date): boolean {
 }
 
 export function getNextCronDate(cron: ParsedCron, after: Date = new Date()): Date | null {
-  const candidate = new Date(after.getTime());
-  candidate.setSeconds(0, 0);
-  candidate.setMinutes(candidate.getMinutes() + 1);
-  for (let i = 0; i < 4 * 366 * 24 * 60; i++) {
-    if (matchesCron(cron, candidate)) return candidate;
-    candidate.setMinutes(candidate.getMinutes() + 1);
+  const c = new Date(after.getTime());
+  c.setSeconds(0, 0);
+  c.setMinutes(c.getMinutes() + 1);
+  const limitYear = after.getFullYear() + 5;
+
+  while (c.getFullYear() <= limitYear) {
+    if (!cron.months.has(c.getMonth() + 1)) {
+      c.setMonth(c.getMonth() + 1, 1);
+      c.setHours(0, 0, 0, 0);
+      continue;
+    }
+    const dom = cron.daysOfMonth.has(c.getDate());
+    const dow = cron.daysOfWeek.has(c.getDay());
+    const dayOk = !cron.dayOfMonthWildcard && !cron.dayOfWeekWildcard ? dom || dow : dom && dow;
+    if (!dayOk) {
+      c.setDate(c.getDate() + 1);
+      c.setHours(0, 0, 0, 0);
+      continue;
+    }
+    if (!cron.hours.has(c.getHours())) {
+      c.setHours(c.getHours() + 1, 0, 0, 0);
+      continue;
+    }
+    if (!cron.minutes.has(c.getMinutes())) {
+      c.setMinutes(c.getMinutes() + 1, 0, 0);
+      continue;
+    }
+    return c;
   }
   return null;
 }

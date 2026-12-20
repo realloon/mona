@@ -28,17 +28,29 @@ async function main(): Promise<void> {
   const sessionStore = new SessionStore();
   await mkdir(join(sessionStore.monaHome, "notes"), { recursive: true });
   const scheduleStore = new ScheduleStore({ monaHome: sessionStore.monaHome });
-  const gateway = new QQGateway({ tokenManager, apiClient, intents: Intents.GROUP_AND_C2C_EVENT, logger });
+  let scheduler: CronScheduler | null = null;
+  let memoryScheduler: MemoryConsolidationScheduler | null = null;
+  const gateway = new QQGateway({
+    tokenManager,
+    apiClient,
+    intents: Intents.GROUP_AND_C2C_EVENT,
+    logger,
+    onFatalClose: () => {
+      memoryScheduler?.stop();
+      scheduler?.stop();
+      setTimeout(() => process.exit(1), 200).unref();
+    },
+  });
 
   const executorOptions = { apiClient, models, deepseek, sessionStore, scheduleStore, workspace: sessionStore.monaHome, tools, logger };
   registerC2CChatHandler({ ...executorOptions, gateway });
 
-  const scheduler = new CronScheduler({
+  scheduler = new CronScheduler({
     store: scheduleStore,
     logger,
     onTrigger: (job, triggeredAt) => runScheduledJob(executorOptions, job, triggeredAt),
   });
-  const memoryScheduler = new MemoryConsolidationScheduler({
+  memoryScheduler = new MemoryConsolidationScheduler({
     model: models.getConsolidationModel().model,
     monaHome: sessionStore.monaHome,
     logger,
@@ -50,8 +62,8 @@ async function main(): Promise<void> {
       if (shuttingDown) process.exit(130);
       shuttingDown = true;
       logger.info(`[main] Shutting down (${sig})`);
-      memoryScheduler.stop();
-      scheduler.stop();
+      memoryScheduler?.stop();
+      scheduler?.stop();
       gateway.stop();
       setTimeout(() => process.exit(0), 500).unref();
     });

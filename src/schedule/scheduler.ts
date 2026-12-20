@@ -1,11 +1,11 @@
-import type { QQGatewayLogger } from "../qq/gateway.ts";
+import type { Logger } from "../logger.ts";
 import { formatLocalMinuteKey, matchesCron, parseCron } from "./cron.ts";
 import type { ScheduleJob, ScheduleStore } from "./store.ts";
 
 export interface CronSchedulerOptions {
   store: ScheduleStore;
   onTrigger: (job: ScheduleJob, triggeredAt: Date) => Promise<void>;
-  logger: QQGatewayLogger;
+  logger: Logger;
   tickIntervalMs?: number;
   now?: () => Date;
 }

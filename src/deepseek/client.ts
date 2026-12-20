@@ -18,8 +18,10 @@ export class DeepSeekApiError extends Error {
   constructor(opts: { message: string; status: number; code?: string; type?: string; requestId?: string; body: string }) {
     super(opts.message);
     this.name = "DeepSeekApiError";
-    Object.assign(this, opts);
     this.status = opts.status;
+    this.code = opts.code;
+    this.type = opts.type;
+    this.requestId = opts.requestId;
     this.body = opts.body;
   }
 }

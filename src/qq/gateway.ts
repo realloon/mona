@@ -1,3 +1,4 @@
+import { createLogger, type Logger } from "../logger.ts";
 import type { QQTokenManager } from "./auth.ts";
 import type { QQApiClient } from "./client.ts";
 import { Intents, OpCode, type GatewayEventMap, type GatewayPayload, type HelloEventData, type ReadyEventData } from "./types.ts";
@@ -13,22 +14,16 @@ export interface WebSocketLike {
   addEventListener(type: "error", listener: (event: unknown) => void): void;
 }
 
-export interface QQGatewayLogger {
-  debug(message: string, meta?: unknown): void;
-  info(message: string, meta?: unknown): void;
-  warn(message: string, meta?: unknown): void;
-  error(message: string, meta?: unknown): void;
-}
-
 export interface QQGatewayOptions {
   tokenManager: QQTokenManager;
   apiClient: QQApiClient;
   intents?: number;
   shard?: [number, number];
-  logger?: QQGatewayLogger;
+  logger?: Logger;
   createWebSocket?: (url: string) => WebSocketLike;
   reconnectBaseDelayMs?: number;
   reconnectMaxDelayMs?: number;
+  onFatalClose?: (code: number, reason: string) => void;
 }
 
 type EventHandler<T> = (data: T, payload: GatewayPayload<T>) => void | Promise<void>;
@@ -40,15 +35,8 @@ const FATAL_CODES: Record<number, string> = {
   4914: "Bot offline", 4915: "Bot banned",
 };
 
-const defaultLogger: QQGatewayLogger = {
-  debug: () => {},
-  info: (m, x) => (x !== undefined ? console.log(m, x) : console.log(m)),
-  warn: (m, x) => (x !== undefined ? console.warn(m, x) : console.warn(m)),
-  error: (m, x) => (x !== undefined ? console.error(m, x) : console.error(m)),
-};
-
 export class QQGateway {
-  private readonly logger: QQGatewayLogger;
+  private readonly logger: Logger;
   private readonly listeners = new Map<string, Set<EventHandler<unknown>>>();
   private ws: WebSocketLike | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -57,10 +45,11 @@ export class QQGateway {
   private lastSeq: number | null = null;
   private awaitingAck = false;
   private reconnectAttempt = 0;
+  private retriedAuth = false;
   private stopped = true;
 
   constructor(private readonly opts: QQGatewayOptions) {
-    this.logger = opts.logger ?? defaultLogger;
+    this.logger = opts.logger ?? createLogger("info");
   }
 
   on<K extends keyof GatewayEventMap>(event: K, handler: EventHandler<GatewayEventMap[K]>): () => void {
@@ -123,9 +112,22 @@ export class QQGateway {
       this.ws = null;
       this.clearHeartbeat();
       if (this.stopped) return;
+
+      if (e.code === 4004 && !this.retriedAuth) {
+        this.retriedAuth = true;
+        this.sessionId = null;
+        this.lastSeq = null;
+        this.opts.tokenManager.invalidate();
+        this.logger.warn("[gateway] Auth failed (4004); refreshing token and retrying once...");
+        this.scheduleReconnect();
+        return;
+      }
+
       if (FATAL_CODES[e.code]) {
-        this.logger.error(`[gateway] Fatal close ${e.code}: ${FATAL_CODES[e.code]} (${e.reason})`);
+        const msg = `${FATAL_CODES[e.code]}${e.reason ? ` (${e.reason})` : ""}`;
+        this.logger.error(`[gateway] Fatal close ${e.code}: ${msg}`);
         this.stopped = true;
+        this.opts.onFatalClose?.(e.code, msg);
         return;
       }
       if (e.code === 4009) { this.sessionId = null; this.lastSeq = null; }
@@ -189,9 +191,11 @@ export class QQGateway {
       const ready = payload.d as ReadyEventData;
       this.sessionId = ready.session_id;
       this.reconnectAttempt = 0;
+      this.retriedAuth = false;
       this.logger.info(`[gateway] Ready as ${ready.user.username}`);
     } else if (eventType === "RESUMED") {
       this.reconnectAttempt = 0;
+      this.retriedAuth = false;
       this.logger.info("[gateway] Resumed");
     }
     for (const handler of this.listeners.get(eventType) ?? []) {
@@ -215,7 +219,12 @@ export class QQGateway {
   }
 
   private sendJson(ws: WebSocketLike, payload: GatewayPayload): void {
-    if (ws.readyState === WS_OPEN) ws.send(JSON.stringify(payload));
+    if (ws.readyState !== WS_OPEN) return;
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch (err) {
+      this.logger.warn("[gateway] WebSocket send failed", err);
+    }
   }
 
   private scheduleReconnect(): void {

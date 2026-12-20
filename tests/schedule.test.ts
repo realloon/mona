@@ -2,13 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { QQGatewayLogger } from "../src/qq/gateway.ts";
+import type { Logger } from "../src/logger.ts";
 import { getNextCronDate, matchesCron, parseCron } from "../src/schedule/cron.ts";
 import { CronScheduler } from "../src/schedule/scheduler.ts";
 import { ScheduleStore } from "../src/schedule/store.ts";
 import { executeToolCall, type ScheduleToolContext } from "../src/tools/index.ts";
 
-const silentLogger: QQGatewayLogger = {
+const silentLogger: Logger = {
   debug: () => {},
   info: () => {},
   warn: () => {},
@@ -66,6 +66,7 @@ describe("cron parser", () => {
     expect(() => parseCron("60 7 * * *")).toThrow();
     expect(() => parseCron("0 25 * * *")).toThrow();
     expect(() => parseCron("0 7 * * 9")).toThrow();
+    expect(getNextCronDate(parseCron("0 7 31 2 *"), new Date(2026, 0, 1))).toBeNull();
   });
 });
 
@@ -222,5 +223,18 @@ describe("ScheduleStore & CronScheduler & schedule tool", () => {
       { schedule: scheduleCtx },
     );
     expect(neitherErr).toBe("error: schedule create requires either 'cron' or 'delaySeconds'");
+
+    // Impossible date cron (Feb 31) is rejected without persisting a dead job
+    const impossibleErr = await executeToolCall(
+      {
+        callId: "o5",
+        name: "schedule",
+        arguments: JSON.stringify({ action: "create", cron: "0 7 31 2 *", prompt: "never" }),
+      },
+      home,
+      { schedule: scheduleCtx },
+    );
+    expect(impossibleErr).toContain("matches no future date");
+    expect(await store.list("u1")).toEqual([]);
   });
 });

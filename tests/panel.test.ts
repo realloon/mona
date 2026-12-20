@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { QQTokenManager } from "../src/qq/auth.ts";
 import { QQApiClient } from "../src/qq/client.ts";
-import type { QQGatewayLogger } from "../src/qq/gateway.ts";
+import type { Logger } from "../src/logger.ts";
 import {
   DEFAULT_C2C_PANEL_ITEMS,
   MONA_PANEL_REMARK,
   syncC2CCommandPanel,
 } from "../src/qq/panel.ts";
 
-const silentLogger: QQGatewayLogger = {
+const silentLogger: Logger = {
   debug: () => {},
   info: () => {},
   warn: () => {},

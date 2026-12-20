@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { DEFAULT_INSTRUCTIONS } from "../src/agent/prompt.ts";
 import { runAgentTurn } from "../src/agent/runner.ts";
 import { createResponsesAPI } from "@realloon/ai";
-import type { QQGatewayLogger } from "../src/qq/gateway.ts";
+import type { Logger } from "../src/logger.ts";
 import { SessionStore } from "../src/session/store.ts";
 import { createDefaultTools } from "../src/tools/index.ts";
 
-const silentLogger: QQGatewayLogger = {
+const silentLogger: Logger = {
   debug: () => {},
   info: () => {},
   warn: () => {},

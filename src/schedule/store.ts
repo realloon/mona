@@ -33,22 +33,47 @@ export class ScheduleStore {
     const prompt = params.prompt.trim();
     if (!prompt) throw new Error("schedule prompt must not be empty");
 
-    const parsedCron = params.cron !== undefined ? parseCron(params.cron) : null;
-    if (!parsedCron && (!Number.isInteger(params.delaySeconds) || params.delaySeconds! < 1)) {
+    if (params.cron !== undefined) {
+      const parsed = parseCron(params.cron);
+      return this.withWriteLock(async () => {
+        const nowDate = this.now();
+        const nextRunAt = getNextCronDate(parsed, nowDate);
+        if (!nextRunAt) {
+          throw new Error(`Invalid cron expression '${params.cron}': matches no future date`);
+        }
+        const data = await this.readData();
+        const job: CronScheduleJob = {
+          id: `sch-${randomBytes(4).toString("hex")}`,
+          openid: params.openid,
+          kind: "cron",
+          cron: parsed.expression,
+          prompt,
+          createdAt: nowDate.toISOString(),
+        };
+        await this.writeData({ version: 1, jobs: [...data.jobs, job] });
+        return { job, nextRunAt };
+      });
+    }
+
+    const delaySeconds = params.delaySeconds;
+    if (!Number.isInteger(delaySeconds) || delaySeconds < 1) {
       throw new Error("schedule delaySeconds must be a positive integer");
     }
 
     return this.withWriteLock(async () => {
       const data = await this.readData();
       const nowDate = this.now();
-      const id = `sch-${randomBytes(4).toString("hex")}`;
-      const runAtDate = parsedCron ? null : new Date(nowDate.getTime() + params.delaySeconds! * 1000);
-      const job: ScheduleJob = parsedCron
-        ? { id, openid: params.openid, kind: "cron", cron: parsedCron.expression, prompt, createdAt: nowDate.toISOString() }
-        : { id, openid: params.openid, kind: "once", runAt: runAtDate!.toISOString(), prompt, createdAt: nowDate.toISOString() };
-
+      const runAtDate = new Date(nowDate.getTime() + delaySeconds * 1000);
+      const job: OnceScheduleJob = {
+        id: `sch-${randomBytes(4).toString("hex")}`,
+        openid: params.openid,
+        kind: "once",
+        runAt: runAtDate.toISOString(),
+        prompt,
+        createdAt: nowDate.toISOString(),
+      };
       await this.writeData({ version: 1, jobs: [...data.jobs, job] });
-      return { job, nextRunAt: parsedCron ? getNextCronDate(parsedCron, nowDate) : runAtDate };
+      return { job, nextRunAt: runAtDate };
     });
   }
 

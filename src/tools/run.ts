@@ -31,7 +31,12 @@ export async function executeRunTool(
 
   const timeoutMs = options?.timeoutMs ?? 120_000;
   const proc = Bun.spawn([shellPath, "-c", command], { cwd: workingDirectory, stdout: "pipe", stderr: "pipe" });
-  const killSafe = () => { try { proc.kill(); } catch {} };
+  let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+  const killSafe = () => {
+    try { proc.kill("SIGTERM"); } catch {}
+    forceKillTimer ??= setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 2_000);
+    forceKillTimer.unref();
+  };
 
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; killSafe(); }, timeoutMs);
@@ -52,6 +57,7 @@ export async function executeRunTool(
     return output ? `${output}\n${status}` : status;
   } finally {
     clearTimeout(timer);
+    if (forceKillTimer) clearTimeout(forceKillTimer);
     options?.signal?.removeEventListener("abort", killSafe);
   }
 }

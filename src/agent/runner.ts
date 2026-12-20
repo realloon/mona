@@ -1,5 +1,5 @@
 import { generate, type GenerateResult, type Message, type Model } from "@realloon/ai";
-import type { QQGatewayLogger } from "../qq/gateway.ts";
+import type { Logger } from "../logger.ts";
 import { hydrateStoredMessage, type SessionStore } from "../session/store.ts";
 import type { SessionRecord, StoredToolMessage, StoredUserContentPart, StoredUserMessage } from "../session/types.ts";
 import {
@@ -25,7 +25,6 @@ export interface RunAgentTurnOptions {
   userContent?: StoredUserContentPart[];
   qqMsgId?: string;
   workspace: string;
-  instructions?: string;
   tools?: readonly ToolDefinition[];
   speak?: SpeakToolContext;
   sendImage?: SendImageToolContext;
@@ -36,7 +35,7 @@ export interface RunAgentTurnOptions {
   maxRounds?: number;
   now?: () => Date;
   timeZone?: string;
-  logger: QQGatewayLogger;
+  logger: Logger;
 }
 
 export interface AgentTurnResult {
@@ -61,13 +60,8 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
     opts.executeTool ??
     ((call, dir) => executeToolCall(call, dir, { speak: opts.speak, sendImage: opts.sendImage, schedule: opts.schedule, web, skills }));
   const tools = opts.tools ?? createDefaultTools();
-  const system = opts.instructions ?? DEFAULT_INSTRUCTIONS;
-
   const { messages: history, lastMessageAt, contextHashes } = await sessionStore.loadSessionHistory(sessionId);
-  const { blocks: contextBlocks, hashes: nextContextHashes } =
-    opts.instructions === undefined
-      ? await buildContextUpdates(workspace, contextHashes, { skills })
-      : { blocks: [], hashes: contextHashes };
+  const { blocks: contextBlocks, hashes: nextContextHashes } = await buildContextUpdates(workspace, contextHashes, { skills });
 
   const turnTime = now();
   const userTs = turnTime.toISOString();
@@ -84,7 +78,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
 
   for (let round = 1; round <= maxRounds; round++) {
     const startedAt = Date.now();
-    const response = await generate({ model, system, messages, tools });
+    const response = await generate({ model, system: DEFAULT_INSTRUCTIONS, messages, tools });
     const usage = response.usage;
     const calls: ToolCall[] = response.toolCalls.map((tc) => ({ callId: tc.id, name: tc.name, arguments: tc.arguments }));
     logger.info(
@@ -123,14 +117,14 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<AgentTurn
       role: "tool",
       content: calls.map((c, i) => ({ type: "tool-result", callId: c.callId, name: c.name, output: outputs[i] ?? "" })),
     };
-    records.push({ type: "item", ts: new Date().toISOString(), source: "tool", responseId: response.response.id, message: storedTool });
+    records.push({ type: "item", ts: now().toISOString(), source: "tool", responseId: response.response.id, message: storedTool });
     await sessionStore.appendRecords(sessionId, records);
 
     if (assistantMsg) messages.push(assistantMsg);
     messages.push(await hydrateStoredMessage(storedTool));
 
     if (round === maxRounds) {
-      return { text: response.text, rounds: round, lastResponse: response, hitMaxRounds: true };
+      return { text: "", rounds: round, lastResponse: response, hitMaxRounds: true };
     }
   }
   throw new Error("Agent loop exited unexpectedly");

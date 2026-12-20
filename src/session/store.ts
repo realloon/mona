@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { access, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, appendFile, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ImagePart, Message, TextPart } from "@realloon/ai";
 import type { ContextHashes } from "../agent/prompt.ts";
-import { readJsonOrDefault, readTextOrNull, writeAtomic } from "../fs.ts";
+import { createMutex, readJsonOrDefault, readTextOrNull, writeAtomic } from "../fs.ts";
 import type { SessionIndex, SessionRecord, StoredImagePart, StoredMessage } from "./types.ts";
 
 export interface SessionStoreOptions { monaHome?: string; now?: () => Date; }
@@ -18,7 +18,15 @@ export async function saveMediaFile(monaHome: string, data: Uint8Array, ext: str
   await mkdir(mediaDir, { recursive: true });
   const hash = createHash("sha256").update(data).digest("hex").slice(0, 32);
   const filePath = join(mediaDir, `${hash}.${ext.replace(/[^a-z0-9]/gi, "").toLowerCase() || "bin"}`);
-  if (!(await access(filePath).then(() => true, () => false))) await writeFile(filePath, data);
+  if (await access(filePath).then(() => true, () => false)) return filePath;
+  const tmpPath = `${filePath}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmpPath, data);
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
   return filePath;
 }
 
@@ -50,6 +58,7 @@ export class SessionStore {
   readonly sessionsDir: string;
   private readonly indexPath: string;
   private readonly now: () => Date;
+  private readonly withIndexLock = createMutex();
 
   constructor(options: SessionStoreOptions = {}) {
     this.monaHome = options.monaHome ?? DEFAULT_MONA_HOME;
@@ -61,17 +70,24 @@ export class SessionStore {
   getSessionPath(sessionId: string): string { return join(this.sessionsDir, `${sessionId}.jsonl`); }
 
   async getOrCreateActiveSession(chatKey: string): Promise<string> {
-    const index = await this.readIndex();
-    const id = index.active[chatKey];
-    return id && (await access(this.getSessionPath(id)).then(() => true, () => false)) ? id : this.createSession(chatKey, index);
+    return this.withIndexLock(async () => {
+      const index = await this.readIndex();
+      const id = index.active[chatKey];
+      return id && (await access(this.getSessionPath(id)).then(() => true, () => false)) ? id : this.createSession(chatKey, index);
+    });
   }
 
-  async resetSession(chatKey: string): Promise<string> { return this.createSession(chatKey, await this.readIndex()); }
+  async resetSession(chatKey: string): Promise<string> {
+    return this.withIndexLock(async () => this.createSession(chatKey, await this.readIndex()));
+  }
+
   async getActiveModel(chatKey: string): Promise<string | undefined> { return (await this.readIndex()).models[chatKey]; }
 
   async setActiveModel(chatKey: string, modelName: string): Promise<void> {
-    const index = await this.readIndex();
-    await writeAtomic(this.indexPath, `${JSON.stringify({ ...index, models: { ...index.models, [chatKey]: modelName } }, null, 2)}\n`);
+    await this.withIndexLock(async () => {
+      const index = await this.readIndex();
+      await writeAtomic(this.indexPath, `${JSON.stringify({ ...index, models: { ...index.models, [chatKey]: modelName } }, null, 2)}\n`);
+    });
   }
 
   async loadStoredMessages(sessionId: string): Promise<StoredMessage[]> { return (await this.loadRawHistory(sessionId)).messages; }

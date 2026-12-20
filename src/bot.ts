@@ -1,8 +1,10 @@
 import { runAgentTurn } from "./agent/runner.ts";
 import type { DeepSeekClient } from "./deepseek/client.ts";
+import { createMutex } from "./fs.ts";
+import type { Logger } from "./logger.ts";
 import type { ModelRegistry } from "./models.ts";
 import type { QQApiClient } from "./qq/client.ts";
-import type { QQGateway, QQGatewayLogger } from "./qq/gateway.ts";
+import type { QQGateway } from "./qq/gateway.ts";
 import type { C2CAttachment, C2CMessageCreateEvent, UploadC2CMediaRequest } from "./qq/types.ts";
 import { formatLocalDateTime } from "./schedule/cron.ts";
 import type { ScheduleJob, ScheduleStore } from "./schedule/store.ts";
@@ -20,7 +22,7 @@ export interface C2CExecutorOptions {
   tools?: readonly ToolDefinition[];
   executeTool?: (call: ToolCall, workspace: string) => Promise<ToolOutput>;
   maxRounds?: number;
-  logger: QQGatewayLogger;
+  logger: Logger;
 }
 
 export interface RegisterC2CChatOptions extends C2CExecutorOptions {
@@ -113,13 +115,36 @@ export function splitReplyBubbles(text: string, maxBubbles = MAX_REPLY_BUBBLES):
 const formatModelList = (models: ModelRegistry, currentName?: string) =>
   models.listModels().map((m) => `- \`${m.name}\` (${m.provider} / ${m.modelId})${m.name === currentName ? " [当前]" : ""}`).join("\n");
 
+const chatLocksByStore = new WeakMap<SessionStore, Map<string, ReturnType<typeof createMutex>>>();
+
+function withChatLock<T>(sessionStore: SessionStore, chatKey: string, fn: () => Promise<T>): Promise<T> {
+  let map = chatLocksByStore.get(sessionStore);
+  if (!map) {
+    map = new Map();
+    chatLocksByStore.set(sessionStore, map);
+  }
+  let lock = map.get(chatKey);
+  if (!lock) {
+    lock = createMutex();
+    map.set(chatKey, lock);
+  }
+  return lock(fn);
+}
+
 export async function runC2CAgentTurn(
   opts: C2CExecutorOptions & { openid: string; userContent: StoredUserContentPart[]; msgId?: string; now?: () => Date },
+): Promise<void> {
+  const chatKey = `c2c:${opts.openid}`;
+  return withChatLock(opts.sessionStore, chatKey, () => runC2CAgentTurnUnlocked(opts, chatKey));
+}
+
+async function runC2CAgentTurnUnlocked(
+  opts: C2CExecutorOptions & { openid: string; userContent: StoredUserContentPart[]; msgId?: string; now?: () => Date },
+  chatKey: string,
 ): Promise<void> {
   const { apiClient, models, deepseek, sessionStore, scheduleStore, logger, openid, userContent, msgId, now } = opts;
   const workspace = opts.workspace ?? sessionStore.monaHome;
   const isPassive = msgId !== undefined;
-  const chatKey = `c2c:${openid}`;
   const sessionId = await sessionStore.getOrCreateActiveSession(chatKey);
   const activeModel = models.resolveModel(await sessionStore.getActiveModel(chatKey));
 
@@ -127,8 +152,11 @@ export async function runC2CAgentTurn(
   let directMessagesSent = 0;
   const deferredTexts: string[] = [];
   const replyMeta = () => {
-    const seq = isPassive ? nextSeq++ : undefined;
-    return { ref: msgId !== undefined ? { msg_id: msgId, msg_seq: seq } : {}, mode: isPassive ? `passive#${seq}` : "active" };
+    if (isPassive && nextSeq <= MAX_PASSIVE_REPLIES) {
+      const seq = nextSeq++;
+      return { ref: { msg_id: msgId, msg_seq: seq }, mode: `passive#${seq}` };
+    }
+    return { ref: {}, mode: isPassive ? "active-fallback" : "active" };
   };
 
   const sendMarkdown = async (content: string, kind: "interim" | "final") => {
@@ -206,12 +234,13 @@ export async function runC2CAgentTurn(
       logger,
     });
 
-    const pending = result.text ? [...deferredTexts, result.text] : deferredTexts;
+    const pending = [...deferredTexts];
+    if (result.text) pending.push(result.text);
+    if (result.hitMaxRounds && isPassive) pending.push("已达到单轮工具调用上限，请继续告诉我下一步。");
+
     if (pending.length > 0) {
       replyContent = pending.join("\n\n");
-      splitFinalReply = deferredTexts.length === 0;
-    } else if (result.hitMaxRounds && isPassive) {
-      replyContent = "已达到单轮工具调用上限，请继续告诉我下一步。";
+      splitFinalReply = deferredTexts.length === 0 && !result.hitMaxRounds;
     } else if (directMessagesSent === 0 && isPassive) {
       replyContent = "（模型未返回有效文本内容）";
     }
@@ -223,7 +252,8 @@ export async function runC2CAgentTurn(
 
   if (replyContent === null) return;
   const remainingSlots = isPassive ? MAX_PASSIVE_REPLIES - nextSeq + 1 : MAX_REPLY_BUBBLES;
-  for (const bubble of splitReplyBubbles(replyContent, splitFinalReply ? Math.min(MAX_REPLY_BUBBLES, remainingSlots) : 1)) {
+  const maxBubbles = splitFinalReply && remainingSlots >= MAX_REPLY_BUBBLES ? MAX_REPLY_BUBBLES : 1;
+  for (const bubble of splitReplyBubbles(replyContent, maxBubbles)) {
     await sendMarkdown(bubble, "final");
   }
 }
@@ -263,26 +293,30 @@ export function registerC2CChatHandler(options: RegisterC2CChatOptions): () => v
     }
 
     if (images.length === 0 && userText.toLowerCase() === "/new") {
-      const id = await sessionStore.resetSession(chatKey);
-      logger.info(`[bot] New session: ${id}`);
-      await reply(`上下文已重置，新会话：${id}`);
+      await withChatLock(sessionStore, chatKey, async () => {
+        const id = await sessionStore.resetSession(chatKey);
+        logger.info(`[bot] New session: ${id}`);
+        await reply(`上下文已重置，新会话：${id}`);
+      });
       return;
     }
 
     const modelMatch = images.length === 0 ? /^\/model(?:\s+(.+))?$/i.exec(userText) : null;
     if (modelMatch) {
-      const target = modelMatch[1]?.trim();
-      const current = models.resolveModel(await sessionStore.getActiveModel(chatKey));
-      if (!target) {
-        await reply(`当前模型：\`${current.name}\` (${current.provider} / ${current.modelId})\n\n可用模型：\n${formatModelList(models, current.name)}\n\n发送 \`/model <名称>\` 切换模型。`);
-      } else if (!models.hasModel(target)) {
-        await reply(`未找到模型：\`${target}\`\n\n可用模型：\n${formatModelList(models, current.name)}`);
-      } else {
-        await sessionStore.setActiveModel(chatKey, target);
-        const sel = models.getModel(target);
-        logger.info(`[bot] Model -> ${sel.name}`);
-        await reply(`已切换模型为 \`${sel.name}\` (${sel.provider} / ${sel.modelId})`);
-      }
+      await withChatLock(sessionStore, chatKey, async () => {
+        const target = modelMatch[1]?.trim();
+        const current = models.resolveModel(await sessionStore.getActiveModel(chatKey));
+        if (!target) {
+          await reply(`当前模型：\`${current.name}\` (${current.provider} / ${current.modelId})\n\n可用模型：\n${formatModelList(models, current.name)}\n\n发送 \`/model <名称>\` 切换模型。`);
+        } else if (!models.hasModel(target)) {
+          await reply(`未找到模型：\`${target}\`\n\n可用模型：\n${formatModelList(models, current.name)}`);
+        } else {
+          await sessionStore.setActiveModel(chatKey, target);
+          const sel = models.getModel(target);
+          logger.info(`[bot] Model -> ${sel.name}`);
+          await reply(`已切换模型为 \`${sel.name}\` (${sel.provider} / ${sel.modelId})`);
+        }
+      });
       return;
     }
 

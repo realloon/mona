@@ -1,5 +1,5 @@
+import type { Logger } from "../logger.ts";
 import type { QQApiClient } from "./client.ts";
-import type { QQGatewayLogger } from "./gateway.ts";
 import type { PanelItem } from "./types.ts";
 
 export const MONA_PANEL_REMARK = "mona-c2c-commands";
@@ -13,7 +13,7 @@ export type PanelSyncAction = "created" | "updated" | "unchanged";
 
 export async function syncC2CCommandPanel(
   apiClient: QQApiClient,
-  logger: QQGatewayLogger,
+  logger: Logger,
   items: readonly PanelItem[] = DEFAULT_C2C_PANEL_ITEMS,
 ): Promise<{ action: PanelSyncAction; panelId: string }> {
   const records = await apiClient.listPanels("c2c");

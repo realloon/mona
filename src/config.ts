@@ -51,11 +51,14 @@ function asRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function str(obj: Record<string, unknown>, key: string, label: string, required = true): string | undefined {
+function reqStr(obj: Record<string, unknown>, key: string, label: string): string {
   const v = obj[key];
-  if (v === undefined && !required) return undefined;
   if (typeof v !== "string" || !v.trim()) fail(`${label}.${key} must be a non-empty string`);
   return v.trim();
+}
+
+function optStr(obj: Record<string, unknown>, key: string, label: string): string | undefined {
+  return obj[key] === undefined ? undefined : reqStr(obj, key, label);
 }
 
 function num(obj: Record<string, unknown>, key: string, label: string, kind: "finite" | "posInt" | "nonNegInt"): number | undefined {
@@ -72,8 +75,9 @@ function compact<T extends object>(obj: T): T {
 
 export function parseConfig(raw: unknown): AppConfig {
   const root = asRecord(raw, "root");
-  const logLevel = (typeof root.logLevel === "string" ? root.logLevel.trim().toLowerCase() : "info") as LogLevel;
-  if (!LOG_LEVELS.has(logLevel)) fail("logLevel must be debug, info, warn, or error");
+  const rawLogLevel = root.logLevel === undefined ? "info" : reqStr(root, "logLevel", "root").toLowerCase();
+  if (!LOG_LEVELS.has(rawLogLevel as LogLevel)) fail("logLevel must be debug, info, warn, or error");
+  const logLevel = rawLogLevel as LogLevel;
 
   const qqObj = asRecord(root.qq, "qq");
   const dsObj = asRecord(root.deepseek, "deepseek");
@@ -84,7 +88,7 @@ export function parseConfig(raw: unknown): AppConfig {
     if (!name) fail("provider name must not be empty");
     const label = `providers.${name}`;
     const p = asRecord(rawP, label);
-    const protocol = str(p, "protocol", label)!;
+    const protocol = reqStr(p, "protocol", label);
     if (protocol !== "responses" && protocol !== "gemini") {
       fail(`${label}.protocol must be "responses" or "gemini" (got "${protocol}")`);
     }
@@ -98,8 +102,8 @@ export function parseConfig(raw: unknown): AppConfig {
     }
     providers[name] = compact<ProviderConfig>({
       protocol,
-      apiKey: str(p, "apiKey", label)!,
-      baseURL: str(p, "baseURL", label, false),
+      apiKey: reqStr(p, "apiKey", label),
+      baseURL: optStr(p, "baseURL", label),
       headers,
       timeoutMs: num(p, "timeoutMs", label, "posInt"),
     });
@@ -112,14 +116,14 @@ export function parseConfig(raw: unknown): AppConfig {
     if (!alias || /\s/.test(alias)) fail(`model alias "${rawAlias}" must not be empty or contain whitespace`);
     const label = `models.${alias}`;
     const m = asRecord(rawM, label);
-    const provider = str(m, "provider", label)!;
+    const provider = reqStr(m, "provider", label);
     if (!providers[provider]) fail(`${label}.provider references unknown provider "${provider}"`);
 
-    const reasoningEffort = str(m, "reasoningEffort", label, false) as ReasoningEffort | undefined;
+    const reasoningEffort = optStr(m, "reasoningEffort", label) as ReasoningEffort | undefined;
     if (reasoningEffort && !REASONING_EFFORTS.has(reasoningEffort)) fail(`${label}.reasoningEffort is invalid`);
-    const reasoningSummary = str(m, "reasoningSummary", label, false) as ModelEntryConfig["reasoningSummary"];
+    const reasoningSummary = optStr(m, "reasoningSummary", label) as ModelEntryConfig["reasoningSummary"];
     if (reasoningSummary && !REASONING_SUMMARIES.has(reasoningSummary)) fail(`${label}.reasoningSummary is invalid`);
-    const thinkingLevel = str(m, "thinkingLevel", label, false) as GeminiThinkingLevel | undefined;
+    const thinkingLevel = optStr(m, "thinkingLevel", label) as GeminiThinkingLevel | undefined;
     if (thinkingLevel && !THINKING_LEVELS.has(thinkingLevel)) {
       fail(`${label}.thinkingLevel must be one of minimal, low, medium, high, xhigh`);
     }
@@ -133,7 +137,7 @@ export function parseConfig(raw: unknown): AppConfig {
 
     models[alias] = compact<ModelEntryConfig>({
       provider,
-      model: str(m, "model", label)!,
+      model: reqStr(m, "model", label),
       temperature: num(m, "temperature", label, "finite"),
       topP: num(m, "topP", label, "finite"),
       maxOutputTokens: num(m, "maxOutputTokens", label, "posInt"),
@@ -146,15 +150,15 @@ export function parseConfig(raw: unknown): AppConfig {
   }
   if (!Object.keys(models).length) fail("models must define at least one model");
 
-  const defaultModel = str(root, "defaultModel", "root")!;
+  const defaultModel = reqStr(root, "defaultModel", "root");
   if (!models[defaultModel]) fail(`defaultModel "${defaultModel}" is not defined in models`);
-  const consolidationModel = str(root, "consolidationModel", "root", false);
+  const consolidationModel = optStr(root, "consolidationModel", "root");
   if (consolidationModel && !models[consolidationModel]) fail(`consolidationModel "${consolidationModel}" is not defined in models`);
 
   return compact<AppConfig>({
     logLevel,
-    qq: { appId: str(qqObj, "appId", "qq")!, appSecret: str(qqObj, "appSecret", "qq")! },
-    deepseek: { apiKey: str(dsObj, "apiKey", "deepseek")! },
+    qq: { appId: reqStr(qqObj, "appId", "qq"), appSecret: reqStr(qqObj, "appSecret", "qq") },
+    deepseek: { apiKey: reqStr(dsObj, "apiKey", "deepseek") },
     providers,
     models,
     defaultModel,

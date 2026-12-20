@@ -135,6 +135,22 @@ describe("tools", () => {
       ws,
     );
     expect(notCreated).toContain("error: read file does not exist");
+
+    // Trailing spaces on bare @@ header must be treated as no-anchor (not empty-line search)
+    const trailingSpacePatch = [
+      "*** Begin Patch",
+      "*** Update File: added.txt",
+      "@@   ",
+      "-first",
+      "+FIRST",
+      "*** End Patch",
+    ].join("\n");
+    const tsRes = await executeToolCall(
+      { callId: "p5", name: "patch", arguments: JSON.stringify({ patchText: trailingSpacePatch }) },
+      ws,
+    );
+    expect(tsRes).toBe("Applied patch to added.txt");
+    expect(await readFile(join(ws, "added.txt"), "utf8")).toBe("FIRST\nsecond\n");
   });
 
   test("run executes command in workspace, reports exit code, and truncates safely by UTF-8 bytes", async () => {

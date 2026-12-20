@@ -6,9 +6,9 @@ import { createResponsesAPI } from "@realloon/ai";
 import { consolidateMemory } from "../src/memory/consolidate.ts";
 import { listUnconsolidatedNotes, markNotesConsolidated } from "../src/memory/notes.ts";
 import { MemoryConsolidationScheduler } from "../src/memory/scheduler.ts";
-import type { QQGatewayLogger } from "../src/qq/gateway.ts";
+import type { Logger } from "../src/logger.ts";
 
-const silentLogger: QQGatewayLogger = {
+const silentLogger: Logger = {
   debug: () => {},
   info: () => {},
   warn: () => {},

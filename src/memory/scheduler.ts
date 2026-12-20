@@ -1,12 +1,12 @@
 import type { Model } from "@realloon/ai";
-import type { QQGatewayLogger } from "../qq/gateway.ts";
+import type { Logger } from "../logger.ts";
 import { formatLocalMinuteKey, matchesCron, parseCron, type ParsedCron } from "../schedule/cron.ts";
 import { consolidateMemory } from "./consolidate.ts";
 
 export interface MemoryConsolidationSchedulerOptions {
   model: Model;
   monaHome: string;
-  logger: QQGatewayLogger;
+  logger: Logger;
   cronExpression?: string;
   tickIntervalMs?: number;
   now?: () => Date;

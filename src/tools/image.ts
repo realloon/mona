@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { statOrNull } from "../fs.ts";
-import { parseObject, requiredString, type ToolCall, type ToolDefinition } from "./args.ts";
-import { displayToolPath, resolveToolPath } from "./file.ts";
+import { displayToolPath, parseObject, requiredString, resolveToolPath, type ToolCall, type ToolDefinition } from "./args.ts";
 
 export const SEND_IMAGE_TOOL_NAME = "send_image";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;

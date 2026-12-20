@@ -57,8 +57,10 @@ export class ModelRegistry {
     }
 
     if (!this.entries.has(config.defaultModel)) throw new Error(`Default model "${config.defaultModel}" is not registered`);
+    const consolidationName = config.consolidationModel ?? config.defaultModel;
+    if (!this.entries.has(consolidationName)) throw new Error(`Consolidation model "${consolidationName}" is not registered`);
     this.defaultModelName = config.defaultModel;
-    this.consolidationModelName = config.consolidationModel ?? config.defaultModel;
+    this.consolidationModelName = consolidationName;
   }
 
   listModels(): RegisteredModelInfo[] {

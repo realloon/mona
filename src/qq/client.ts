@@ -16,8 +16,9 @@ export class QQApiError extends Error {
   constructor(opts: { message: string; status: number; apiCode?: number; traceId?: string; body: string }) {
     super(opts.message);
     this.name = "QQApiError";
-    Object.assign(this, opts);
     this.status = opts.status;
+    this.apiCode = opts.apiCode;
+    this.traceId = opts.traceId;
     this.body = opts.body;
   }
 }

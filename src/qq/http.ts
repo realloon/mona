@@ -1,4 +1,4 @@
-import type { QQGatewayLogger } from "./gateway.ts";
+import type { Logger } from "../logger.ts";
 
 export const DEFAULT_QQ_TIMEOUT_MS = 30_000;
 export const DEFAULT_QQ_RETRY_DELAYS_MS: readonly number[] = [150, 400];
@@ -13,7 +13,7 @@ export interface QQHttpOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   retryDelaysMs?: readonly number[];
-  logger?: Pick<QQGatewayLogger, "warn">;
+  logger?: Pick<Logger, "warn">;
 }
 
 export function isTransientNetworkError(err: unknown): boolean {

@@ -1,9 +1,20 @@
+import { isAbsolute, relative, resolve } from "node:path";
 import type { Tool as ToolDefinition } from "@realloon/ai";
 import type { StoredToolResultOutput } from "../session/types.ts";
 
 export type { ToolDefinition };
 export type ToolOutput = StoredToolResultOutput;
 export interface ToolCall { callId: string; name: string; arguments: string; }
+
+export function resolveToolPath(pathText: string, workspace: string, toolName: string): string {
+  if (!pathText.trim()) throw new Error(`${toolName} path must not be empty`);
+  return isAbsolute(pathText) ? resolve(pathText) : resolve(resolve(workspace), pathText);
+}
+
+export function displayToolPath(fullPath: string, workspace: string): string {
+  const rel = relative(resolve(workspace), fullPath);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : fullPath;
+}
 
 export function parseObject(argumentsJson: string, toolName: string, allowed?: readonly string[]): Record<string, unknown> {
   let parsed: unknown;
